@@ -828,7 +828,7 @@ func _new_schematic_file(parent: String, attach: Node, starter := "") -> void:
 		if starter == "flow_node":
 			var did := Kits.flow_setup(path.get_base_dir())
 			if not did.is_empty():
-				toast("FlowNodes bridge set up: %s. Restart the project's editor if the node is not in the flow graph menu yet." % ", ".join(did))
+				toast(Kits.flow_text("FlowNodes bridge set up: %s. Restart the project's editor if the node is not in the flow graph menu yet.") % ", ".join(did))
 		if attach and is_instance_valid(attach):
 			attach.set_script(load(path))
 			EditorInterface.mark_scene_as_unsaved()
