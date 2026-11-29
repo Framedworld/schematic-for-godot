@@ -55,6 +55,7 @@ class TreeMenu extends EditorContextMenuPlugin:
 
 
 var _flow_menu := false
+var _flow_menu_text := ""
 
 func _enter_tree() -> void:
 	# One container on the main screen holds both editors (each control added to the main screen directly
@@ -91,9 +92,10 @@ func _enter_tree() -> void:
 	kits.flow_register_folders()
 	_flow_menu = kits.has_flow()
 	if _flow_menu:
-		add_tool_menu_item("Schematics: Set Up FlowNodes Bridge", func():
+		_flow_menu_text = "Schematics: Set Up %s Bridge" % kits.flow_label()
+		add_tool_menu_item(_flow_menu_text, func():
 			var did: PackedStringArray = kits.flow_setup()
-			editor.toast("FlowNodes bridge: %s" % (", ".join(did) if not did.is_empty() else "already set up")))
+			editor.toast("%s bridge: %s" % [kits.flow_label(), ", ".join(did) if not did.is_empty() else "already set up"]))
 	scene_changed.connect(func(_root): editor._refresh_components())
 	_debugger = load("res://addons/schematic/editor/sc_debugger.gd").new()
 	_debugger.editor = editor
@@ -120,7 +122,7 @@ func _exit_tree() -> void:
 	remove_tool_menu_item("New Schematic Class...")
 	remove_tool_menu_item("New Data Table...")
 	if _flow_menu:
-		remove_tool_menu_item("Schematics: Set Up FlowNodes Bridge")
+		remove_tool_menu_item(_flow_menu_text)
 	var es := EditorInterface.get_editor_settings()
 	if es and es.settings_changed.is_connected(_on_editor_settings_changed):
 		es.settings_changed.disconnect(_on_editor_settings_changed)

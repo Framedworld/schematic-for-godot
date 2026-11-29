@@ -6,7 +6,7 @@ extends RefCounted
 ##   LimboAI    behavior-tree tasks and state-machine states written as Schematics, blackboard nodes
 ##              (one per variable the project uses), status values. Trees call Schematic functions with
 ##              LimboAI's own Call Method task.
-##   FlowNodes  run a flow graph from a Schematic (one node per graph, with the graph's inputs and outputs
+##   FlowNodes / PCGODOT  run a flow graph from a Schematic (one node per graph, with the graph's inputs and outputs
 ##              as pins), read and build point data, write a flow node as a Schematic, and a "Call Schematic"
 ##              flow node that hands a graph's data to a Schematic function.
 ##   Parley     dialogue actions and facts written as Schematics, Run Dialogue (one node per dialogue file),
@@ -67,7 +67,13 @@ static func still_as_read(seen: Dictionary, mt: int) -> bool:
 	return not seen.is_empty() and int(seen.mt) == mt and int(seen.at) > mt + 1
 static var _bb_vars: Dictionary = {}      # blackboard variable name -> schematic type ("any" when unknown)
 static var _flow_graphs: Array = []       # [{path, name, ins: [[name, type, default]], outs: [name]}]
-static var _has_flow := -1
+static var _has_flow := -1               # -1 not looked up yet, 0 none, 1 Godot Flow, 2 PCGODOT
+static var _flow_class_rx: RegEx = null
+static var _flow_settings_rx: RegEx = null
+## Wording that differs between the two flow addons, longest first (applied only for PCGODOT).
+const FLOW_WORDING := [["Flow Graph Node", "generator node"], ["Flow Graph", "Graph"], ["flow graph", "graph"],
+	["Flow Data", "Point Data"], ["flow data", "point data"], ["Flow Points", "Points"], ["Flow Node", "Graph Node"],
+	["flow nodes", "graph nodes"], ["flow node", "graph node"], ["Flow Input", "Node Input"], ["Flow Output", "Node Output"]]
 static var _has_parley := -1
 static var _dialogues: Array = []         # paths of Parley dialogue files
 static var _parley_items: Array = []      # [{kind: "fact"|"action"|"character", id, name, path}]
@@ -90,10 +96,57 @@ static func _class_on(cls: String) -> bool:
 	return false
 
 
-static func has_flow() -> bool:
+## Which flow-graph addon is installed and switched on: "Loom" for PCGODOT (its classes are LoomNodeBase, LoomData,
+## LoomNodeIO, ...), "Flow" for Godot Flow / FlowNodes (FlowNodeBase, FlowData, FlowNodeIO, ...), "" for neither.
+## The two have the same API under different class names, so everything in this file is written with the Flow
+## names and passed through flow_text() on its way out.
+static func flow_prefix() -> String:
 	if _has_flow == -1:
-		_has_flow = 1 if _class_on("FlowNodeBase") else 0
-	return _has_flow == 1
+		_has_flow = 2 if _class_on("LoomNodeBase") else (1 if _class_on("FlowNodeBase") else 0)
+	return ["", "Flow", "Loom"][_has_flow]
+
+
+static func has_flow() -> bool:
+	return flow_prefix() != ""
+
+
+## The name users know the installed flow addon by.
+static func flow_label() -> String:
+	return "PCGODOT" if flow_prefix() == "Loom" else "FlowNodes"
+
+
+## Code or message text written for Godot Flow, in the names of the flow addon that is installed. For Godot Flow
+## it is returned as it is. For PCGODOT the class prefix becomes Loom (FlowData -> LoomData; a method name such
+## as getFlowDataTypeFromObject has no word start at "Flow" and stays), NodeSettings becomes LoomNodeSettings,
+## the addon folder becomes addons/pcgodot, and the wording follows PCGODOT's (graphs and point data).
+static func flow_text(text: String) -> String:
+	if flow_prefix() != "Loom" or text == "":
+		return text
+	if _flow_class_rx == null:
+		_flow_class_rx = RegEx.create_from_string("\\bFlow(?=[A-Z])")
+		_flow_settings_rx = RegEx.create_from_string("\\bNodeSettings\\b")
+	text = text.replace("addons/flow_nodes_editor", "addons/pcgodot").replace("FlowNodes", "PCGODOT")
+	for pair in FLOW_WORDING:
+		text = text.replace(pair[0], pair[1])
+	text = _flow_class_rx.sub(text, "Loom", true)
+	return _flow_settings_rx.sub(text, "LoomNodeSettings", true)
+
+
+## flow_text() for every text inside a template, starter or other nested value.
+static func flow_adapt(value: Variant) -> Variant:
+	if flow_prefix() != "Loom":
+		return value
+	match typeof(value):
+		TYPE_STRING:
+			return flow_text(value)
+		TYPE_ARRAY:
+			return (value as Array).map(func(item): return flow_adapt(item))
+		TYPE_DICTIONARY:
+			var out := {}
+			for key in value:
+				out[key] = flow_adapt(value[key])
+			return out
+	return value
 
 
 static func has_parley() -> bool:
@@ -224,31 +277,32 @@ static func _limbo_templates(r: Script) -> void:
 
 
 static func _flow_templates(r: Script) -> void:
+	var reg := func(id: String, t: Dictionary) -> void: r.register_template(id, flow_adapt(t))
 	var run_helper := ["__sc_flow_run", "func __sc_flow_run(graph: Resource, inputs: Dictionary, host: Node) -> Dictionary:", [
 		[1, "var ctx := FlowData.EvaluationContext.new()"], [1, "ctx.owner = host as FlowGraphNode3D"],
 		[1, "ctx.gedit_nodes_by_name = {}"], [1, "ctx.runtime_params = {}"],
 		[1, "return FlowNodeIO.evaluate_graph(graph as FlowGraphResource, inputs, ctx, {}, 0)"]]]
-	r.register_template("flow_run", {"title": "Run Flow Graph", "cat": "FlowNodes", "always": true,
+	reg.call("flow_run", {"title": "Run Flow Graph", "cat": "FlowNodes", "always": true,
 		"search": "pcg flow graph generate evaluate execute procedural", "tip": "Runs a flow graph now and returns its outputs by name (each one is flow data). Inputs are given by name. Host is the Flow Graph Node that spawned things are added to; without one the graph can only compute.",
 		"ins": [["graph", "Flow Graph", "Resource", ""], ["inputs", "Inputs", "Dictionary", "{}"], ["host", "Host", "Node", ""]],
 		"outs": [["ret", "Outputs", "Dictionary"]], "exprs": {"ret": "__sc_flow_run({graph}, {inputs}, {host})"}, "helper": run_helper})
-	r.register_template("flow_count", {"title": "Flow Data: Point Count", "cat": "FlowNodes|Data", "pure": true, "search": "pcg points size number",
+	reg.call("flow_count", {"title": "Flow Data: Point Count", "cat": "FlowNodes|Data", "pure": true, "search": "pcg points size number",
 		"ins": [["data", "Flow Data", "any", ""]], "outs": [["ret", "Count", "int"]], "exprs": {"ret": "{data}.size()"}})
-	r.register_template("flow_positions", {"title": "Flow Data: Positions", "cat": "FlowNodes|Data", "pure": true, "search": "pcg points location",
+	reg.call("flow_positions", {"title": "Flow Data: Positions", "cat": "FlowNodes|Data", "pure": true, "search": "pcg points location",
 		"ins": [["data", "Flow Data", "any", ""]], "outs": [["ret", "Positions", "PackedVector3Array"]],
 		"exprs": {"ret": "{data}.getVector3Container(&\"position\")"}})
-	r.register_template("flow_transform", {"title": "Flow Data: Point Transform", "cat": "FlowNodes|Data", "pure": true, "search": "pcg point transform rotation size",
+	reg.call("flow_transform", {"title": "Flow Data: Point Transform", "cat": "FlowNodes|Data", "pure": true, "search": "pcg point transform rotation size",
 		"tip": "Position, rotation and size of one point as a transform.",
 		"ins": [["data", "Flow Data", "any", ""], ["index", "Index", "int", "0"]], "outs": [["ret", "Transform", "Transform3D"]],
 		"exprs": {"ret": "{data}.getTransformsStream().atIndex({index})"}})
-	r.register_template("flow_values", {"title": "Flow Data: Get Attribute", "cat": "FlowNodes|Data", "pure": true, "search": "pcg attribute stream column values",
+	reg.call("flow_values", {"title": "Flow Data: Get Attribute", "cat": "FlowNodes|Data", "pure": true, "search": "pcg attribute stream column values",
 		"tip": "Every point's value of one attribute, as an array (empty when the data has no such attribute).",
 		"ins": [["data", "Flow Data", "any", ""], ["name", "Attribute", "String", "\"density\""]], "outs": [["ret", "Values", "Array"]],
 		"exprs": {"ret": "__sc_flow_values({data}, {name})"},
 		"helper": ["__sc_flow_values", "func __sc_flow_values(data: Variant, attribute: String) -> Array:", [
 			[1, "var stream: Variant = data.findStream(attribute) if data != null else null"],
 			[1, "return Array(stream.container) if stream != null else []"]]]})
-	r.register_template("flow_set_values", {"title": "Flow Data: Set Attribute", "cat": "FlowNodes|Data", "search": "pcg attribute stream column write register",
+	reg.call("flow_set_values", {"title": "Flow Data: Set Attribute", "cat": "FlowNodes|Data", "search": "pcg attribute stream column write register",
 		"tip": "Writes one value per point (or a single value for all of them) under an attribute name, replacing it if it exists.",
 		"ins": [["data", "Flow Data", "any", ""], ["name", "Attribute", "String", "\"position\""], ["values", "Values", "any", ""]], "outs": [],
 		"lines": ["__sc_flow_set({data}, {name}, {values})"],
@@ -260,19 +314,19 @@ static func _flow_templates(r: Script) -> void:
 			[2, "for i in values.size():"], [3, "FlowData.Data.writeValue(packed, i, values[i], kind)"],
 			[2, "values = packed"],
 			[1, "data.registerStream(attribute, values)"]]]})
-	r.register_template("flow_points", {"title": "Make Flow Points", "cat": "FlowNodes|Data", "search": "pcg create points data from positions",
+	reg.call("flow_points", {"title": "Make Flow Points", "cat": "FlowNodes|Data", "search": "pcg create points data from positions",
 		"tip": "New flow data with one point at each position (rotation zero, size one).",
 		"ins": [["positions", "Positions", "PackedVector3Array", "PackedVector3Array()"]], "outs": [["ret", "Flow Data", "any"]],
 		"exprs": {"ret": "__sc_flow_points({positions})"},
 		"helper": ["__sc_flow_points", "func __sc_flow_points(positions: PackedVector3Array) -> Variant:", [
 			[1, "var data := FlowData.Data.new()"], [1, "data.addCommonStreams(positions.size())"],
 			[1, "data.registerStream(\"position\", positions, FlowData.DataType.Vector)"], [1, "return data"]]]})
-	r.register_template("flow_copy", {"title": "Copy Flow Data", "cat": "FlowNodes|Data", "search": "pcg duplicate clone data",
+	reg.call("flow_copy", {"title": "Copy Flow Data", "cat": "FlowNodes|Data", "search": "pcg duplicate clone data",
 		"tip": "A copy to change, so the data other nodes of the graph received stays as it was.",
 		"ins": [["data", "Flow Data", "any", ""]], "outs": [["ret", "Copy", "any"]], "exprs": {"ret": "{data}.duplicate()"}})
 	# writing a flow node as a Schematic (parent class FlowNodeBase)
 	var node := ["FlowNodeBase"]
-	r.register_template("flow_define", {"title": "Define Flow Node", "cat": "FlowNodes|Flow Node", "for": node,
+	reg.call("flow_define", {"title": "Define Flow Node", "cat": "FlowNodes|Flow Node", "for": node,
 		"search": "pcg flow node meta title ports", "tip": "Call it from _init: the title, category and ports this node shows in the flow graph editor. Settings Class is the resource that holds its options (NodeSettings has none).",
 		"ins": [["title", "Title", "String", "\"My Node\""], ["category", "Category", "String", "\"Schematics\""],
 			["ins", "Inputs", "PackedStringArray", "PackedStringArray([\"In\"])"], ["outs", "Outputs", "PackedStringArray", "PackedStringArray([\"Out\"])"],
@@ -280,11 +334,11 @@ static func _flow_templates(r: Script) -> void:
 		"outs": [],
 		"lines": ["meta_node = {\"title\": {title}, \"settings\": {settings}, \"category\": {category}, \"tooltip\": {tip},",
 			"\t\"ins\": Array({ins}).map(func(port): return {\"label\": port}), \"outs\": Array({outs}).map(func(port): return {\"label\": port})}"]})
-	r.register_template("flow_input", {"title": "Get Flow Input", "cat": "FlowNodes|Flow Node", "for": node, "always": true,
+	reg.call("flow_input", {"title": "Get Flow Input", "cat": "FlowNodes|Flow Node", "for": node, "always": true,
 		"search": "pcg flow node input port data require", "tip": "The data wired into one of this node's inputs (null, with an error shown on the node, when nothing is).",
 		"ins": [["port", "Port", "int", "0"], ["ctx", "Context", "any", ""]], "outs": [["ret", "Flow Data", "any"]],
 		"exprs": {"ret": "require_input({port}, {ctx})"}})
-	r.register_template("flow_output", {"title": "Set Flow Output", "cat": "FlowNodes|Flow Node", "for": node,
+	reg.call("flow_output", {"title": "Set Flow Output", "cat": "FlowNodes|Flow Node", "for": node,
 		"search": "pcg flow node output port data", "ins": [["port", "Port", "int", "0"], ["data", "Flow Data", "any", ""]], "outs": [],
 		"lines": ["set_output({port}, {data})"]})
 
@@ -352,7 +406,7 @@ static func _scan() -> void:
 					seen = {"mt": mt, "at": int(Time.get_unix_time_from_system()), "kind": ""}
 					if first.contains("type=\"BehaviorTree\"") or first.contains("type=\"BlackboardPlan\""):
 						seen.kind = "plan"
-					elif first.contains("script_class=\"FlowGraphResource\""):
+					elif first.contains("script_class=\"FlowGraphResource\"") or first.contains("script_class=\"LoomGraphResource\""):
 						seen.kind = "flow"
 					_tres_seen[path] = seen
 				if limbo and String(seen.kind) == "plan":
@@ -513,7 +567,7 @@ static func flow_graph_template(info: Dictionary) -> Dictionary:
 	t.exprs["all"] = "__flow_{id}"
 	var r: Script = load(REGISTRY_PATH)
 	t["helper"] = r.templates.get("flow_run", {}).get("helper", [])
-	return t
+	return flow_adapt(t)
 
 
 ## Menu entries that depend on this schematic's class and on what the project contains.
@@ -693,8 +747,8 @@ static func starters() -> Array:
 		out.append({"id": "limbo_state", "name": "State (LimboAI state machine)", "file": "TimedState", "parent": "LimboState", "kit": true,
 			"desc": "A LimboHSM state: runs for a while, then dispatches an event so the machine can change state."})
 	if has_flow():
-		out.append({"id": "flow_node", "name": "Flow Node (FlowNodes)", "file": "lift_points", "parent": "FlowNodeBase", "kit": true, "plain_name": true,
-			"desc": "A node for FlowNodes graphs, written as a Schematic: moves every point of its input by an offset. Its file name is the node's id in graphs."})
+		out.append(flow_adapt({"id": "flow_node", "name": "Flow Node (FlowNodes)", "file": "lift_points", "parent": "FlowNodeBase", "kit": true, "plain_name": true,
+			"desc": "A node for FlowNodes graphs, written as a Schematic: moves every point of its input by an offset. Its file name is the node's id in graphs."}))
 	load(REGISTRY_PATH).ensure_api()
 	for kit in _public:
 		out.append_array(kit.starters)
@@ -721,15 +775,15 @@ static func build_starter(id: String, cls_name: String) -> Dictionary:
 
 static func _flow_node_starter(cls_name: String) -> Dictionary:
 	var model: Script = load(MODEL_PATH)
-	var bp: Dictionary = model.new_schematic("FlowNodeBase", cls_name)
+	var bp: Dictionary = model.new_schematic(flow_text("FlowNodeBase"), cls_name)
 	bp.tool = true
-	bp.description = "A flow node written as a Schematic: moves every point of its input by Offset."
+	bp.description = flow_text("A flow node written as a Schematic: moves every point of its input by Offset.")
 	bp.variables.append({"name": "offset", "type": "Vector3", "default": "Vector3(0, 1, 0)", "export": false, "category": "", "tooltip": "How far every point is moved."})
 	var eg: Dictionary = bp.graphs[0]
 	eg.nodes.clear()
 	eg.next_id = 1
 	model.add_node(eg, "comment", Vector2(40, 40), {"w": 900, "h": 150,
-		"text": "FlowNodes finds this node by its file name, in addons/flow_nodes_editor/nodes or in a folder listed in Project Settings > Schematics > Kits > Flow Node Folders (Project > Tools > Schematics: Set Up FlowNodes Bridge adds this file's folder)."})
+		"text": flow_text("FlowNodes finds this node by its file name, in addons/flow_nodes_editor/nodes or in a folder listed in Project Settings > Schematics > Kits > Flow Node Folders (Project > Tools > Schematics: Set Up FlowNodes Bridge adds this file's folder).")})
 	# _init: what the node looks like in the flow graph editor
 	var init: Dictionary = model.new_graph(bp, "_init", "function")
 	init.nodes.remove_at(1)
@@ -806,7 +860,7 @@ static func signature() -> String:
 			var dir := root.path_join(folder)
 			var path := dir.path_join(KIT_FILE)
 			parts.append("%s %s %d" % [path, is_enabled(dir), FileAccess.get_modified_time(path)])
-	parts.append("limbo=%s flow=%s parley=%s" % [has_limbo(), _class_on("FlowNodeBase"), _class_on("ParleyActionInterface")])
+	parts.append("limbo=%s flow=%s parley=%s" % [has_limbo(), flow_prefix(), _class_on("ParleyActionInterface")])
 	return "\n".join(parts)
 
 
@@ -859,7 +913,7 @@ static func overview() -> Dictionary:
 	if has_limbo():
 		builtin.append("LimboAI")
 	if has_flow():
-		builtin.append("FlowNodes")
+		builtin.append(flow_label())
 	if has_parley():
 		builtin.append("Parley")
 	var public_ids := 0
@@ -1251,7 +1305,7 @@ static func flow_register_folders() -> void:
 		return
 	var registry: Script = null
 	for c in ProjectSettings.get_global_class_list():
-		if String(c.get("class", "")) == "FlowNodeRegistry":
+		if String(c.get("class", "")) == flow_text("FlowNodeRegistry"):
 			registry = load(String(c.path))
 	if registry == null:
 		return
@@ -1268,9 +1322,9 @@ static func flow_setup(extra_folder := "") -> PackedStringArray:
 		return did
 	DirAccess.make_dir_recursive_absolute(FLOW_DIR)
 	var files := {
-		FLOW_DIR + "/schematic_call.gd": FLOW_CALL_NODE % FLOW_DIR,
-		FLOW_DIR + "/schematic_call_settings.gd": FLOW_CALL_SETTINGS,
-		FLOW_AUTOLOAD_PATH: FLOW_BRIDGE % [FLOW_FOLDERS_SETTING, FLOW_DIR],
+		FLOW_DIR + "/schematic_call.gd": flow_text(FLOW_CALL_NODE % FLOW_DIR),
+		FLOW_DIR + "/schematic_call_settings.gd": flow_text(FLOW_CALL_SETTINGS),
+		FLOW_AUTOLOAD_PATH: flow_text(FLOW_BRIDGE % [FLOW_FOLDERS_SETTING, FLOW_DIR]),
 	}
 	for path in files:
 		if FileAccess.file_exists(path) and FileAccess.get_file_as_string(path) == String(files[path]):
@@ -1283,7 +1337,7 @@ static func flow_setup(extra_folder := "") -> PackedStringArray:
 		did.append("wrote " + String(path))
 	var folders := flow_folders()
 	for folder in [FLOW_DIR, extra_folder.trim_suffix("/")]:
-		if folder != "" and folder != "res://addons/flow_nodes_editor/nodes" and not folders.has(folder):
+		if folder != "" and folder != flow_text("res://addons/flow_nodes_editor/nodes") and not folders.has(folder):
 			folders.append(folder)
 			did.append("listed " + folder)
 	var changed := not did.is_empty()
