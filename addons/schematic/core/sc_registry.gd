@@ -8,6 +8,7 @@ const T := preload("res://addons/schematic/core/sc_types.gd")
 const Model := preload("res://addons/schematic/core/sc_model.gd")
 const Aliases := preload("res://addons/schematic/core/sc_aliases.gd")
 const Kits := preload("res://addons/schematic/core/sc_kits.gd")
+const KitApi := preload("res://addons/schematic/core/sc_kit_api.gd")
 
 const COL_EVENT := Color(0.62, 0.07, 0.07)
 const COL_CALL := Color(0.12, 0.33, 0.62)
@@ -34,7 +35,11 @@ static var api: Dictionary = {}
 ##    outs: [[pin_id, label, type]],
 ##    lines: ["statement using {pin_id}"],            # impure only
 ##    exprs: {out_pin_id: "expression using {pin_id}"},
-##    helper: [name, "func header:", [[indent, "line"], ...]]}   # optional shared helper function
+##    helper: [name, "func header:", [[indent, "line"], ...]],   # optional shared helper function
+##    exec_outs: [[pin_id, label]],                   # instead of the one `then`; `lines` says "@exec pin_id" for each
+##    repeat: {min, label, ins, exec_outs},           # a group of pins the user can add to (see sc_kit_api.gd)
+##    color: "#rrggbb", preview: "text with {pin_id}"}   # the header's colour; a text shown on the node
+## An input pin may have a fifth part, how its value is edited: "multiline", or "row:<table>" (see row_table()).
 static var templates: Dictionary = {}
 ## Problems found while loading kits (see sc_kits.gd and docs/KITS.md), for the editor to show:
 ## [{addon, path, template, problem, message}]. Each is also written once to the Output.
@@ -52,10 +57,15 @@ static func reload_kits() -> void:
 
 ## The template a template node stands for: a registered one (by id), or one the node carries itself (nodes
 ## made for one thing in the project, such as a blackboard variable or a particular flow graph).
+## A template with a `repeat` group comes with the group written out, as many times as this node has it.
 static func template_of(p: Dictionary) -> Dictionary:
-	if p.get("t") is Dictionary:
-		return p.t
-	return templates.get(String(p.get("id", "")), {})
+	var t := raw_template(p)
+	return KitApi.expand(t, KitApi.group_count(t, p)) if t.has("repeat") else t
+
+
+## The template as it was registered, its group not written out.
+static func raw_template(p: Dictionary) -> Dictionary:
+	return p.t if p.get("t") is Dictionary else templates.get(String(p.get("id", "")), {})
 
 
 ## True for a node that starts a beat (see BEATS in sc_compiler.gd). `p.beat` is the name its author gave it.
@@ -739,12 +749,29 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			d.pure = bool(t.get("pure", false))
 			d.latent = bool(t.get("latent", false))
 			d.color = COL_PURE if d.pure else (COL_LATENT if d.latent else COL_CALL)
+			if t.has("color"):
+				d.color = Color.from_string(String(t.color), d.color)
 			d.tip = String(t.get("tip", ""))
+			if String(t.get("preview", "")) != "":
+				d["preview"] = String(t.preview)
+			if t.has("repeat"):
+				var least := int(t.repeat.get("min", 1))
+				d["group"] = {"label": String(t.repeat.get("label", "Add Pin")), "more": KitApi.group_count(t, p) > least}
+			if t.get("beat", false) and String(p.get("beat", "")) != "":
+				d.sub = "Beat: %s" % p.beat
 			if not d.pure:
 				d.ins.append(_exec_in())
-				d.outs.append(_exec_out("then", "Completed" if d.latent else ""))
+				if t.has("exec_outs"):
+					for o in t.exec_outs:
+						d.outs.append(_exec_out(String(o[0]), String(o[1])))
+				else:
+					d.outs.append(_exec_out("then", "Completed" if d.latent else ""))
 			for i in t.get("ins", []):
 				var extra := {}
+				if i.size() > 4 and String(i[4]) == "multiline":
+					extra["multiline"] = true
+				elif i.size() > 4:
+					extra["rows"] = row_table(String(i[4]).trim_prefix("row:"), node, t, graph)
 				if i.size() > 3 and String(i[3]) == "self":
 					extra["self"] = true
 				elif i.size() > 3 and String(i[3]) != "":
@@ -910,7 +937,7 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			d.tip = "Each time it is entered it fires the next output (or a random unused one). With Loop it starts over after the last."
 		"format":
 			d.title = "Format String"
-			d.sub = String(p.get("text", ""))
+			d["body"] = String(p.get("text", ""))
 			d.pure = true
 			d.color = COL_PURE
 			for nm in format_args(String(p.get("text", ""))):
@@ -1602,6 +1629,42 @@ static func data_classes() -> Array:
 static func struct_members(type: String) -> Array:
 	var mem := break_members(type)
 	return mem if not mem.is_empty() else data_fields(type)
+
+
+## The path of the table a "row:<from>" pin takes its names from ("" when there is none to know): `from` is a path,
+## a project setting that holds one, or the id of the input pin of the same node where the table is set.
+static func row_table(from: String, node: Dictionary, t: Dictionary, graph: Dictionary) -> String:
+	if from.contains("://"):
+		return from
+	if from.contains("/"):
+		return String(ProjectSettings.get_setting(from, ""))
+	for w in graph.get("wires", []):
+		if int(w[2]) == int(node.get("id", -1)) and String(w[3]) == from:
+			return ""   # wired: known only when the game runs
+	var literal := ""
+	for pin in t.get("ins", []):
+		if String(pin[0]) == from and pin.size() > 3:
+			literal = String(pin[3])
+	literal = String(node.get("d", {}).get(from, literal))
+	if not literal.begins_with("preload(\"") and not literal.begins_with("load(\""):
+		return ""
+	return literal.get_slice("\"", 1)
+
+
+## The row names of the Data Table at `path`, or null when there is no table there.
+static func table_rows(path: String) -> Variant:
+	if path == "" or not ResourceLoader.exists(path):
+		return null
+	var table := load(path)
+	return table.get_row_names().map(func(x): return String(x)) if table != null and table.has_method("get_row_names") else null
+
+
+## The row a pin's literal names ("" for none, null when it is some other expression).
+static func row_named(literal: String) -> Variant:
+	if literal == "":
+		return ""
+	var value: Variant = T.parse_literal(literal, null)
+	return String(value) if typeof(value) in [TYPE_STRING, TYPE_STRING_NAME] else null
 
 
 ## Row class and row names of the table a Get Data Table Row node points at.

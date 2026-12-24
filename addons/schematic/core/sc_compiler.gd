@@ -9,6 +9,7 @@ extends RefCounted
 const T := preload("res://addons/schematic/core/sc_types.gd")
 const Model := preload("res://addons/schematic/core/sc_model.gd")
 const R := preload("res://addons/schematic/core/sc_registry.gd")
+const KitApi := preload("res://addons/schematic/core/sc_kit_api.gd")
 const Parser := preload("res://addons/schematic/core/sc_gd_parser.gd")
 
 const MAX_STATEMENTS := 20000
@@ -2087,7 +2088,9 @@ func _beat_jump(nid: int, from: int, ind: int) -> void:
 	if not _held.is_empty():
 		var holder: Dictionary = _nodes[int(_held[-1])]
 		var what := "'%s' starts a beat, so it can't be reached from " % _title(_nodes[nid])
-		if holder.kind == "sequence":
+		if holder.kind == "tpl":
+			_err(_gid, nid, what + "this output of '%s': the rest of that node would run first" % _title(holder))
+		elif holder.kind == "sequence":
 			_err(_gid, nid, what + "a Sequence pin that has another after it: the pins after it would run first. Connect it to the last pin")
 		else:
 			_err(_gid, nid, what + "the body of '%s': the loop would finish first. Connect it to the loop's Completed pin, or make the loop by wiring back to an earlier beat" % _title(holder))
@@ -2896,19 +2899,12 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 				_err(_gid, id, "'%s' needs a Node-derived schematic" % d.title)
 				return STOP
 			var subs := _tpl_subs(n, t, scope)
+			if t.has("exec_outs"):
+				return _tpl_branches(id, t, subs, ind, scope)
 			for l in t.get("lines", []):
-				var text := String(l)
-				var extra := 0
-				while text.begins_with("\t"):
-					text = text.substr(1)
-					extra += 1
-				_line(ind + extra, text.format(subs), id)
-			for o in t.get("outs", []):
-				var e := String(t.get("exprs", {}).get(o[0], "null")).format(subs)
-				if _wired_out(id, String(o[0])):
-					_decl("%s_%d" % [o[0], id], String(o[2]), e, ind, id, scope)
-				elif t.get("always", false):
-					_line(ind, e, id)
+				var extra := KitApi.depth(String(l))
+				_line(ind + extra, fill(String(l).substr(extra), subs), id)
+			_tpl_outs(id, t, subs, ind, scope)
 			return _follow(id, "then")
 		"timeline":
 			if _in_function:
@@ -3439,7 +3435,7 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 				if t.get("node", false) and not T.is_a(R.self_class(bp), "Node"):
 					_err(_gid, src.id, "'%s' needs a Node-derived schematic" % d.title)
 					return "null"
-				return String(t.get("exprs", {}).get(pin, "null")).format(_tpl_subs(src, t, scope))
+				return fill(String(t.get("exprs", {}).get(pin, "null")), _tpl_subs(src, t, scope))
 			return _scoped("%s_%d" % [pin, src.id], src, scope, consumer)
 		"autoload":
 			return T.ident(String(p.get("name", "")))
@@ -3474,7 +3470,7 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 			var fargs := PackedStringArray()
 			for nm in R.format_args(String(p.get("text", ""))):
 				fargs.append("\"%s\": %s" % [nm, _in(src, "f_" + String(nm), scope)])
-			return "%s.format({%s})" % [var_to_str(String(p.get("text", ""))), ", ".join(fargs)]
+			return "%s.format({%s})" % [T.text_literal(String(p.get("text", ""))), ", ".join(fargs)]
 		"make_data":
 			var mcls := T.ident(String(p.cls))
 			var names := PackedStringArray()
@@ -3531,12 +3527,90 @@ func _tpl_subs(n: Dictionary, t: Dictionary, scope: Dictionary) -> Dictionary:
 	for pi in _whole_ins(n):
 		if pi.type != "exec":
 			subs[pi.id] = _in(n, pi.id, scope)
+			if String(pi.get("rows", "")) != "" and not _inw.has("%d:%s" % [int(n.id), pi.id]):
+				_check_row(n, pi)
 	if t.has("helper"):
 		var lines := []
 		for l in t.helper[2]:
 			lines.append([int(l[0]), String(l[1]), 0, 0])
 		_helpers[String(t.helper[0])] = [String(t.helper[1]), lines]
 	return subs
+
+
+## A template's text with its {placeholders} filled in. In one pass: what a pin holds is never searched for more of
+## them, so a text such as "You have {id} coins" stays as it was typed.
+static func fill(text: String, subs: Dictionary) -> String:
+	var out := ""
+	var at := 0
+	while true:
+		var a := text.find("{", at)
+		var b := text.find("}", a) if a != -1 else -1
+		if b == -1:
+			return out + text.substr(at)
+		var inner := text.rfind("{", b)   # ({"key": {value}}: the innermost pair is the placeholder)
+		var name := text.substr(inner + 1, b - inner - 1)
+		out += text.substr(at, inner - at) + (String(subs[name]) if subs.has(name) else text.substr(inner, b + 1 - inner))
+		at = b + 1
+	return out
+
+
+## The outputs of a template node, each in a variable of its own.
+func _tpl_outs(id: int, t: Dictionary, subs: Dictionary, ind: int, scope: Dictionary) -> void:
+	for o in t.get("outs", []):
+		var e := fill(String(t.get("exprs", {}).get(o[0], "null")), subs)
+		if _wired_out(id, String(o[0])):
+			_decl("%s_%d" % [o[0], id], String(o[2]), e, ind, id, scope)
+		elif t.get("always", false):
+			_line(ind, e, id)
+
+
+## The lines of a template with execution outputs of its own: "@exec <pin>" is what is wired to that pin, written
+## there. The node's data outputs are written just before it, in every branch that leads somewhere, so whatever comes
+## after can read them.
+func _tpl_branches(id: int, t: Dictionary, subs: Dictionary, ind: int, scope: Dictionary) -> Array:
+	var lines: Array = t.get("lines", [])
+	var blocks := [[0, scope, false]]   # the blocks being written: [depth, names known there, outputs written]
+	for k in lines.size():
+		var extra := KitApi.depth(String(lines[k]))
+		var pin := KitApi.exec_pin(String(lines[k]))
+		while int(blocks[-1][0]) > extra:
+			blocks.pop_back()
+		if pin == "":
+			_line(ind + extra, fill(String(lines[k]).substr(extra), subs), id)
+			continue
+		if int(blocks[-1][0]) < extra:
+			blocks.append([extra, blocks[-1][1].duplicate(), blocks[-1][2]])
+		var blk: Array = blocks[-1]
+		var tgt := _follow(id, pin)
+		if not blk[2] and (int(tgt[0]) != -1 or t.get("always", false)):
+			_tpl_outs(id, t, subs, ind + extra, blk[1])
+			blk[2] = true
+		if extra == 0 and k == lines.size() - 1:
+			return tgt
+		var loops := KitApi.openers(lines, k).filter(KitApi.is_loop).size()
+		var goes_on := KitApi.goes_on(lines, k)
+		if goes_on:
+			_held.append(id)
+		_loop += loops
+		_chain_from = id
+		if not _chain(tgt[0], tgt[1], ind + extra, blk[1]) and extra > 0 and int(_out[-1][0]) < ind + extra:
+			_line(ind + extra, "pass", id)
+		_loop -= loops
+		if goes_on:
+			_held.pop_back()
+	return STOP
+
+
+## An error on a node whose pin names a row that its Data Table does not have.
+func _check_row(n: Dictionary, pin: Dictionary) -> void:
+	var row: Variant = R.row_named(String(n.d.get(pin.id, pin.get("def", ""))))
+	if row == null or row == "":
+		return
+	var rows: Variant = R.table_rows(String(pin.rows))
+	if rows == null:
+		_err(_gid, int(n.id), "%s: there is no Data Table at '%s', so its row names can't be checked" % [pin.name, pin.rows], true)
+	elif not rows.has(row):
+		_err(_gid, int(n.id), "%s: the table %s has no row '%s'" % [pin.name, String(pin.rows).get_file(), row])
 
 
 ## True when a call's result goes down exactly one wire, straight into the value pin of the Set or Return

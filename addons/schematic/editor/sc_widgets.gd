@@ -235,6 +235,127 @@ static func _code_field(literal: String, on_change: Callable, compact: bool) -> 
 	return make_value_editor("any", "", literal, on_change, compact)
 
 
+## The editor of a pin: for text of several lines, for the name of a table's row, or the one its type has.
+static func make_pin_editor(pin: Dictionary, literal: String, on_change: Callable) -> Control:
+	if pin.get("multiline", false):
+		var text: Variant = T.parse_literal(literal, "" if literal == "" else null)
+		if typeof(text) == TYPE_STRING:
+			return make_text_card(String(text), String(pin.name), func(now: String): on_change.call(T.text_literal(now)))
+	if String(pin.get("rows", "")) != "":
+		var row: Variant = R.row_named(literal)
+		var rows: Variant = R.table_rows(String(pin.rows))
+		if row != null and rows != null:
+			return _row_list(rows, String(row), pin, on_change)
+	return make_value_editor(String(pin.get("ed", pin.type)), pin.get("enum", ""), literal, on_change)
+
+
+## The rows of a Data Table to pick from. A name the table does not have stays in the list, marked.
+static func _row_list(rows: Array, row: String, pin: Dictionary, on_change: Callable) -> OptionButton:
+	var ob := OptionButton.new()
+	ob.add_theme_font_size_override("font_size", si(12))
+	ob.fit_to_longest_item = false
+	ob.set_meta("rows", true)
+	var names := [""] + rows
+	if not names.has(row):
+		names.append(row)
+		ob.add_theme_color_override("font_color", Color(1, 0.45, 0.4))
+		ob.tooltip_text = "The table has no row '%s'" % row
+	for nm in names:
+		ob.add_item("(none)" if nm == "" else (nm if rows.has(nm) else "%s (not in the table)" % nm))
+	ob.select(names.find(row))
+	ob.item_selected.connect(func(i: int):
+		# (no row is an empty name where the pin would otherwise go back to a default of its own)
+		var none: bool = i == 0 and String(pin.get("def", "")) == ""
+		on_change.call("" if none else ("&" if pin.type == "StringName" else "") + T.text_literal(names[i])))
+	return ob
+
+
+const TEXT_CARD_W := 210.0
+const TEXT_CARD_CHARS := 180
+
+## A text of any length on a card: wrapped, cut off when it is long, and edited in a box that opens on a click.
+static func make_text_card(text: String, title: String, on_change: Callable) -> Button:
+	var b := Button.new()
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	b.custom_minimum_size.x = s(TEXT_CARD_W)
+	b.add_theme_font_size_override("font_size", si(12))
+	for state in ["normal", "hover", "pressed", "focus"]:
+		var box := StyleBoxFlat.new()
+		box.bg_color = Color("#1d1a18")
+		box.set_border_width_all(si(1))
+		box.border_color = EDGE if state in ["normal", "pressed"] else ACCENT
+		box.set_corner_radius_all(si(4))
+		box.content_margin_left = si(6)
+		box.content_margin_right = si(6)
+		box.content_margin_top = si(3)
+		box.content_margin_bottom = si(3)
+		b.add_theme_stylebox_override(state, box)
+	set_text_card(b, text)
+	b.pressed.connect(func():
+		popup_text(b, String(b.get_meta("text")), title, func(now: String):
+			if is_instance_valid(b):
+				set_text_card(b, now)
+			on_change.call(now)))
+	return b
+
+
+static func set_text_card(b: Button, text: String) -> void:
+	b.set_meta("text", text)
+	b.text = short_text(text, TEXT_CARD_CHARS) if text.strip_edges() != "" else "Click to write..."
+	b.add_theme_color_override("font_color", Color(1, 1, 1, 0.9 if text.strip_edges() != "" else 0.4))
+
+
+## At most `most` characters and five lines of a text.
+static func short_text(text: String, most: int) -> String:
+	var lines := text.strip_edges().split("\n")
+	var out := "\n".join(lines.slice(0, 5))
+	return out.left(most).strip_edges() + "..." if out.length() > most or lines.size() > 5 else out
+
+
+## A box to write a longer text in, under `anchor`. Clicking outside it or Ctrl+Enter keeps the text, Esc does not.
+static func popup_text(anchor: Control, text: String, title: String, on_commit: Callable) -> PopupPanel:
+	var pop := PopupPanel.new()
+	var vb := VBoxContainer.new()
+	pop.add_child(vb)
+	if title != "":
+		var tl := Label.new()
+		tl.text = title
+		vb.add_child(tl)
+	var te := TextEdit.new()
+	te.text = text
+	te.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	te.custom_minimum_size = sv(Vector2(420, 150))
+	te.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(te)
+	var hint := Label.new()
+	hint.text = "Click outside or press Ctrl+Enter to keep the text, Esc to cancel"
+	hint.add_theme_font_size_override("font_size", si(11))
+	hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.5))
+	vb.add_child(hint)
+	var cancelled := [false]
+	pop.window_input.connect(func(ev: InputEvent):
+		if ev is InputEventKey and ev.pressed and ev.keycode == KEY_ESCAPE:
+			cancelled[0] = true)
+	te.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventKey and ev.pressed and ev.keycode in [KEY_ENTER, KEY_KP_ENTER] and ev.is_command_or_control_pressed():
+			te.accept_event()
+			pop.hide())
+	# (at the end of the frame: the key that closes the box is seen by the box first, and keeping the text can
+	# rebuild the node the box belongs to)
+	var finish := func():
+		if not cancelled[0] and te.text != text:
+			on_commit.call(te.text)
+		pop.queue_free()
+	pop.popup_hide.connect(func(): finish.call_deferred())
+	anchor.add_child(pop)
+	pop.popup(Rect2i(Vector2i(anchor.get_screen_position() + Vector2(0, anchor.size.y)), Vector2i(sv(Vector2(440, 210)))))
+	te.grab_focus()
+	te.set_caret_line(te.get_line_count() - 1)
+	te.set_caret_column(te.get_line(te.get_line_count() - 1).length())
+	return pop
+
+
 ## Builds an editor for a literal of the given pin type, or null when the type has no inline editor.
 ## `on_change` receives the new literal (GDScript source text).
 static func make_value_editor(type: String, enum_name: String, literal: String, on_change: Callable, compact := true) -> Control:

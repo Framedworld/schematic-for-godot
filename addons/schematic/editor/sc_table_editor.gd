@@ -325,6 +325,8 @@ func _save(target: Resource) -> void:
 		var err := ResourceSaver.save(target, target.resource_path)
 		if err != OK:
 			push_error("Could not save %s (%s)" % [target.resource_path, error_string(err)])
+		elif plugin and plugin.editor:
+			plugin.editor.table_saved()
 
 
 func add_row(row_name: StringName = &"") -> StringName:

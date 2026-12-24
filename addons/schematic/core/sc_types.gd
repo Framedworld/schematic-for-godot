@@ -358,6 +358,11 @@ static func is_word_char(c: String) -> bool:
 
 ## Literal -> value (literals are stored as var_to_str text so they are valid GDScript). What only the running
 ## script can know, such as one of its constants or a sum, gives the fallback.
+## A text as a string literal on one line of code.
+static func text_literal(text: String) -> String:
+	return var_to_str(text).replace("\r", "").replace("\n", "\\n")
+
+
 static func parse_literal(lit: String, fallback: Variant = null) -> Variant:
 	if lit == "":
 		return fallback

@@ -25,7 +25,7 @@ const KitApi := preload("res://addons/schematic/core/sc_kit_api.gd")
 
 ## The kit API this build of Schematic understands. A kit with a higher KIT_API is skipped with a message; a
 ## kit with a lower one is loaded. Raise it only when kits gain something an older Schematic cannot handle.
-const KIT_API := 1
+const KIT_API := 2
 ## The file an addon ships, at the root of its folder.
 const KIT_FILE := "schematic_kit.gd"
 ## The folders whose subfolders are addons that may have a kit. Tests point this somewhere else with
@@ -995,7 +995,7 @@ static func _load_kit(r: Script, addon: String, path: String) -> void:
 		_report(r, addon, path, "", "it needs kit API %d, but this Schematic (%s) understands kit API %d at most; update Schematic to a version that supports kit API %d. The kit is skipped" % [api, schematic_version(), KIT_API, api])
 		return
 	var kit_name: String = String(consts.KIT_NAME) if consts.get("KIT_NAME") is String and String(consts.KIT_NAME) != "" else addon
-	var kit := KitApi.new(addon, kit_name, path)
+	var kit := KitApi.new(addon, kit_name, path, int(api))
 	scr.call("register", kit)
 	for p in kit._problems:
 		_report(r, addon, path, String(p.template), String(p.problem) + "; that node is skipped, the kit's other nodes are loaded")
@@ -1100,7 +1100,7 @@ static func _public_actions(r: Script, self_cls: String) -> Array:
 		if not (list is Array):
 			_report(r, kit.addon, kit.path, "", "actions() must return a list")
 			continue
-		var api := KitApi.new(kit.addon, kit.name, kit.path)
+		var api := KitApi.new(kit.addon, kit.name, kit.path, int(kit.api))
 		for a in list:
 			var bad := ""
 			if not (a is Dictionary):

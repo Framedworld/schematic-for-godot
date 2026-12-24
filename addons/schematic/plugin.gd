@@ -10,6 +10,7 @@ const T := preload("res://addons/schematic/core/sc_types.gd")
 const TableEditor := preload("res://addons/schematic/editor/sc_table_editor.gd")
 const TableScript := preload("res://addons/schematic/runtime/data_table.gd")
 const Kits := preload("res://addons/schematic/core/sc_kits.gd")
+const EditorApi := preload("res://addons/schematic/editor/sc_editor_api.gd")
 
 var editor: Editor
 var table_editor: TableEditor
@@ -111,6 +112,7 @@ func _enter_tree() -> void:
 	main_screen_changed.connect(_on_main_screen_changed)
 	EditorInterface.get_editor_settings().settings_changed.connect(_on_editor_settings_changed)
 	editor.update_float_button()
+	EditorApi.get_api().attach(self)
 	if bool(_float_saved().get("on", false)):
 		_restore_floating.call_deferred()
 	for arg in OS.get_cmdline_user_args():
@@ -119,6 +121,7 @@ func _enter_tree() -> void:
 
 
 func _exit_tree() -> void:
+	EditorApi.get_api().detach()
 	remove_tool_menu_item("New Schematic Class...")
 	remove_tool_menu_item("New Data Table...")
 	if _flow_menu:
@@ -317,6 +320,8 @@ func reload_kits() -> void:
 func _on_resource_saved(res: Resource) -> void:
 	if editor and res is Script and res.resource_path != "":
 		editor.check_drift_path(res.resource_path)
+	elif editor and res != null and res.get_script() == TableScript:
+		editor.table_saved()
 
 
 func _selftest(path: String) -> void:

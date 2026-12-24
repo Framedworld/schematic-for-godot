@@ -5,6 +5,7 @@ extends GraphEdit
 const T := preload("res://addons/schematic/core/sc_types.gd")
 const Model := preload("res://addons/schematic/core/sc_model.gd")
 const R := preload("res://addons/schematic/core/sc_registry.gd")
+const KitApi := preload("res://addons/schematic/core/sc_kit_api.gd")
 const W := preload("res://addons/schematic/editor/sc_widgets.gd")
 const Compiler := preload("res://addons/schematic/core/sc_compiler.gd")
 const BPNode := preload("res://addons/schematic/editor/sc_graph_node.gd")
@@ -717,6 +718,13 @@ func _on_popup_request(at_position: Vector2) -> void:
 			_node_menu.add_separator()
 			_node_menu.add_item("Add Pin", 4)
 			_node_menu.add_item("Remove Last Pin", 5)
+		if n.get("kind", "") == "tpl":
+			var group: Dictionary = R.describe(n, bp, graph).get("group", {})
+			if not group.is_empty():
+				_node_menu.add_separator()
+				_node_menu.add_item(group.label, 4)
+				_node_menu.add_item("Remove Last" + (" " + String(group.label).trim_prefix("Add ") if String(group.label).begins_with("Add ") else ""), 5)
+				_node_menu.set_item_disabled(_node_menu.get_item_index(5), not group.more)
 		if n.get("kind", "") in ["call", "bcall", "util"] and n.p.has("n"):
 			_node_menu.add_separator()
 			_node_menu.add_item("Add Argument Pin", 4)
@@ -1346,6 +1354,10 @@ static func _whole_value(n: Dictionary, pin: Dictionary) -> String:
 
 
 func add_pin_requested(nid: int, delta := 1) -> void:
+	var at := Model.find_node(graph, nid)
+	if at.get("kind", "") == "tpl":
+		_resize_group(at, delta)
+		return
 	editor.mutate("Change Pins", func():
 		var n := Model.find_node(graph, nid)
 		if n.is_empty():
@@ -1366,6 +1378,32 @@ func add_pin_requested(nid: int, delta := 1) -> void:
 			n.p["n"] = maxi(int(n.p.get("n", 1)) + delta, 2 if n.kind in ["math", "multigate"] else (0 if n.kind != "sequence" else 1)))
 
 
+## Adds an item to the group of a kit's node, or takes the last one away with its values and wires.
+func _resize_group(n: Dictionary, delta: int) -> void:
+	var t := R.raw_template(n.p)
+	var count := KitApi.group_count(t, n.p)
+	var now := maxi(count + delta, int(t.get("repeat", {}).get("min", 1)))
+	if not t.has("repeat") or now == count:
+		return
+	editor.mutate(String(t.repeat.label) if delta > 0 else "Remove Pins", func():
+		n.p["n"] = now
+		if now < count:
+			var left: Array = R.describe_raw(n, bp, graph).ins.map(func(x): return String(x.id))
+			for holder in [n.d, n.get("split", {})]:
+				for key in holder.keys():
+					if not left.has(String(key).get_slice("~", 0)):
+						holder.erase(key)
+			prune_wires())
+
+
+## The text of a Format String node was changed on its card.
+func format_changed(nid: int, text: String) -> void:
+	var n := Model.find_node(graph, nid)
+	if not n.is_empty() and String(n.p.get("text", "")) != text:
+		editor.mutate("Edit Format", func(): n.p["text"] = text)
+		editor.refresh_node_details(nid)
+
+
 func pin_default_changed(nid: int, pin_id: String, literal: String) -> void:
 	var n := Model.find_node(graph, nid)
 	if n.is_empty() or (n.d.has(pin_id) and String(n.d[pin_id]) == literal):
@@ -1376,6 +1414,17 @@ func pin_default_changed(nid: int, pin_id: String, literal: String) -> void:
 		else:
 			n.d[pin_id] = literal
 	editor.mutate("Change Pin Value", apply, false)
+	if n.kind != "tpl":
+		return
+	var card := get_node_or_null("n%d" % nid)
+	if card and card.has_method("values_changed"):
+		card.values_changed(n)
+	for pin in R.raw_template(n.p).get("ins", []) + R.raw_template(n.p).get("repeat", {}).get("ins", []):
+		if pin.size() > 4 and String(pin[4]).begins_with("row:"):
+			# which rows there are, and whether one is missing, can depend on any value of the node
+			editor.redraw_soon()
+			break
+	editor.refresh_node_details(nid)
 
 
 func node_double_clicked(nid: int) -> void:

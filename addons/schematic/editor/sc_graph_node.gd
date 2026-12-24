@@ -4,6 +4,7 @@ extends GraphNode
 
 const T := preload("res://addons/schematic/core/sc_types.gd")
 const W := preload("res://addons/schematic/editor/sc_widgets.gd")
+const Compiler := preload("res://addons/schematic/core/sc_compiler.gd")
 
 var node_id: int
 var kind: String
@@ -18,6 +19,9 @@ var _head_bottom := 4.0
 var _inset := 1.0
 var _breakpoint := false
 
+var _text_cards: Dictionary = {}    # input pin id -> the button that shows its text
+var _preview: Label                 # the text a kit's template shows on the node
+var _wired: Dictionary = {}
 var _in_rows: Dictionary = {}       # input pin id -> its row, for the live value labels
 var _watch_labels: Dictionary = {}
 var _bubble_text := ""
@@ -133,8 +137,10 @@ func setup(view: Node, node: Dictionary, d: Dictionary, wired_in: Dictionary, wi
 				row.add_child(_label(pi.name, false))
 			if pi.type != "exec" and not wired_in.has(pi.id):
 				W.logical += 1   # (on the canvas sizes stay as written: its zoom carries the editor's display scale)
-				var ed := W.make_value_editor(String(pi.get("ed", pi.type)), pi.get("enum", ""), String(node.d.get(pi.id, pi.get("def", ""))),
+				var ed := W.make_pin_editor(pi, String(node.d.get(pi.id, pi.get("def", ""))),
 					func(lit): _view.pin_default_changed(node_id, pi.id, lit))
+				if ed and ed.has_meta("text"):
+					_text_cards[String(pi.id)] = ed
 				W.logical -= 1
 				if ed:
 					row.add_child(ed)
@@ -189,9 +195,23 @@ func setup(view: Node, node: Dictionary, d: Dictionary, wired_in: Dictionary, wi
 		if ed:
 			row.add_child(ed)
 		add_child(row)
-	if kind in ["sequence", "make_array", "make_dict", "switch", "multigate"] or (kind == "math" and String(node.p.get("op", "")) in ["+", "*", "and", "or"]):
+	if d.has("body"):
+		W.logical += 1
+		add_child(W.make_text_card(String(d.body), String(d.title), func(text: String): _view.format_changed(node_id, text)))
+		W.logical -= 1
+	if d.has("preview"):
+		_preview = Label.new()
+		_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_preview.custom_minimum_size.x = 180
+		_preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_preview.add_theme_font_size_override("font_size", 12)
+		_preview.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
+		_wired = wired_in
+		add_child(_preview)
+		values_changed(node)
+	if d.has("group") or kind in ["sequence", "make_array", "make_dict", "switch", "multigate"] or (kind == "math" and String(node.p.get("op", "")) in ["+", "*", "and", "or"]):
 		var add := Button.new()
-		add.text = "Add pin"
+		add.text = String(d.group.label) if d.has("group") else "Add pin"
 		add.icon = W.icon("Add")
 		add.flat = true
 		add.alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -242,6 +262,22 @@ func setup(view: Node, node: Dictionary, d: Dictionary, wired_in: Dictionary, wi
 		el.add_theme_color_override("font_color", Color(1, 0.45, 0.4))
 		el.add_theme_font_size_override("font_size", 11)
 		add_child(el)
+
+
+## Shows the node's values again after one of them changed without the graph being drawn anew.
+func values_changed(node: Dictionary) -> void:
+	var shown := {}
+	for pin in desc.ins:
+		var literal := String(node.d.get(pin.id, pin.get("def", "")))
+		var value: Variant = T.parse_literal(literal, null)
+		shown[pin.id] = String(value) if typeof(value) in [TYPE_STRING, TYPE_STRING_NAME] else literal
+		if _wired.has(pin.id):
+			shown[pin.id] = "[%s]" % (pin.name if String(pin.name) != "" else pin.id)
+		if _text_cards.has(String(pin.id)) and typeof(value) in [TYPE_STRING, TYPE_NIL]:
+			W.set_text_card(_text_cards[String(pin.id)], String(value) if value != null else "")
+	if _preview:
+		_preview.text = W.short_text(Compiler.fill(String(desc.preview), shown), W.TEXT_CARD_CHARS)
+		_preview.visible = _preview.text != ""
 
 
 func _wrap(s: String) -> String:

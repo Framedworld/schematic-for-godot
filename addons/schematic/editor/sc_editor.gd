@@ -10,6 +10,7 @@ const Compiler := preload("res://addons/schematic/core/sc_compiler.gd")
 const Rename := preload("res://addons/schematic/core/sc_rename.gd")
 const Kits := preload("res://addons/schematic/core/sc_kits.gd")
 const W := preload("res://addons/schematic/editor/sc_widgets.gd")
+const Api := preload("res://addons/schematic/editor/sc_editor_api.gd")
 const GraphView := preload("res://addons/schematic/editor/sc_graph_view.gd")
 const Palette := preload("res://addons/schematic/editor/sc_palette.gd")
 const CurveEdit := preload("res://addons/schematic/editor/sc_curve_edit.gd")
@@ -57,6 +58,7 @@ var _palette: Palette
 var _crumb: Label
 var _toast: Label
 var _toolbar: HBoxContainer
+var _bar_gap: Control       # buttons of companion plugins go before it (see sc_editor_api.gd)
 var _float_btn: Button      # Make Floating / dock back (the window itself is the plugin's)
 var _parent_btn: Button
 var _class_btn: Button
@@ -203,6 +205,7 @@ func build_ui() -> void:
 	var bar_gap := Control.new()
 	bar_gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.add_child(bar_gap)
+	_bar_gap = bar_gap
 	_float_btn = _tool("", "MakeFloating", "", func():
 		if plugin:
 			plugin.toggle_floating())
@@ -892,6 +895,7 @@ func mutate(action: String, fn: Callable, rebuild := true) -> void:
 		_refresh_graph_tabs()
 	_refresh_status()
 	_update_code()
+	Api.get_api().tell_edited(String(doc.path))
 
 
 func _restore(path: String, snapshot: Dictionary, loaded: int) -> void:
@@ -903,6 +907,34 @@ func _restore(path: String, snapshot: Dictionary, loaded: int) -> void:
 	_check(d)
 	if d == doc:
 		_refresh_all()
+	Api.get_api().tell_edited(path)
+
+
+var _redraw_queued := false
+
+## Draws the graph again at the end of the frame: for a change made by a control that is on one of its nodes.
+func redraw_soon() -> void:
+	if _redraw_queued:
+		return
+	_redraw_queued = true
+	(func():
+		_redraw_queued = false
+		_refresh_graph()).call_deferred()
+
+
+## Fills the Details panel again if it shows node `nid` and nobody is typing in it.
+func refresh_node_details(nid: int) -> void:
+	var at := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if _sel.kind == "node" and int(_sel.id) == nid and (at == null or not _details.is_ancestor_of(at)):
+		_refresh_details.call_deferred()
+
+
+## A Data Table was saved: its rows may have other names now, so the pins that pick one are checked again.
+func table_saved() -> void:
+	for d in docs:
+		_check(d)
+	redraw_soon()
+	_refresh_status()
 
 
 func set_pin_default(_nid: int, _pin: String, _lit: String) -> void:
@@ -2257,6 +2289,7 @@ func debug_resume() -> void:
 func _refresh_all() -> void:
 	if _view == null:
 		return
+	Api.get_api().tell_open(String(doc.get("path", "")))
 	_empty.visible = doc.is_empty()
 	_body.visible = not doc.is_empty()
 	_refresh_doc_tabs()
@@ -4174,7 +4207,9 @@ func _node_details(g: Dictionary, n: Dictionary) -> void:
 			_row("Node Class", W.make_type_button(String(p.get("cls", "Node")), func(t: String):
 				mutate("Edit Node Class", func(): p["cls"] = t), false))
 		"format":
-			_row("Format", _line(String(p.get("text", "")), func(t: String): mutate("Edit Format", func(): p["text"] = t)), "Every {name} becomes an input pin.")
+			_row("Format", _text_box(String(p.get("text", "")), func(t: String): mutate("Edit Format", func(): p["text"] = t)), "Every {name} becomes an input pin.")
+		"tpl":
+			_kit_node_details(g, n, d)
 		"expr":
 			_row("Expression", _line(String(p.get("code", "")), func(t: String): mutate("Edit Expression", func(): p["code"] = t)), "Any GDScript expression using the input names.")
 			_row("Inputs", _line(", ".join(PackedStringArray(p.get("ins", []))), func(t: String):
@@ -4284,6 +4319,25 @@ func _node_details(g: Dictionary, n: Dictionary) -> void:
 		_note("Pure node: it has no exec pins and is evaluated each time one of its outputs is read.")
 	if d.latent:
 		_note("Latent node: execution continues from its output later. Only usable in the Event Graph.")
+
+
+## A kit's node: the name of its beat, and a box for each text of several lines.
+func _kit_node_details(g: Dictionary, n: Dictionary, d: Dictionary) -> void:
+	if R.is_beat(n):
+		_row("Beat Name", _line(String(n.p.get("beat", "")), func(t: String):
+			mutate("Name Beat", func():
+				if t.strip_edges() == "":
+					n.p.erase("beat")
+				else:
+					n.p["beat"] = t.strip_edges())),
+			"A name to start this function at (its start_beat input), such as when a saved game is loaded. Without one the beat is called n%d, which changes if the node is made again." % int(n.id))
+	for pin in d.ins:
+		if not pin.get("multiline", false) or g.wires.any(func(w): return int(w[2]) == int(n.id) and String(w[3]) == String(pin.id)):
+			continue
+		var literal := String(n.d.get(pin.id, pin.get("def", "")))
+		var text: Variant = T.parse_literal(literal, "" if literal == "" else null)
+		if typeof(text) == TYPE_STRING:
+			_row(String(pin.name), _text_box(text, func(t: String): _view.pin_default_changed(int(n.id), String(pin.id), T.text_literal(t))))
 
 
 func _timeline_details(n: Dictionary) -> void:
