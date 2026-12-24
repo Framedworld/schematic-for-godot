@@ -723,6 +723,8 @@ func _save_external_data() -> void:
 
 
 func _get_unsaved_status(for_scene: String) -> String:
+	if for_scene == "" and editor:
+		editor.commit_typing()
 	if for_scene == "" and editor and editor.has_unsaved():
 		var changed: Array = editor.unsaved_and_changed_outside()
 		if not changed.is_empty():
@@ -753,5 +755,5 @@ func _shortcut_input(event: InputEvent) -> void:
 	if _floating and not _float.forwarding:
 		return
 	if editor and editor.is_visible_in_tree() and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F7:
-		editor.compile_doc(editor.doc, true)
+		editor.compile_now()
 		get_viewport().set_input_as_handled()

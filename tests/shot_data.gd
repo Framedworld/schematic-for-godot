@@ -148,8 +148,8 @@ func run(p: EditorPlugin) -> void:
 	te.set_cell(&"gem", &"weight", 0.1)
 	await frames(4)
 	var first: TreeItem = te._tree.get_root().get_child(0)
-	check("the grid shows the values in editable cells", first.get_text(0) == "sword" and first.get_text(1) == "Iron Sword" and first.get_range(3) == 120.0 and is_equal_approx(first.get_range(4), 3.5)
-		and first.is_checked(5) == false and first.is_editable(1) and first.is_editable(3) and first.is_editable(5), "%s %s %s" % [first.get_text(1), first.get_range(3), first.get_range(4)])
+	check("the grid shows the values in editable cells", first.get_text(0) == "sword" and first.get_text(1) == "Iron Sword" and first.get_range(3) == 120.0 and first.get_text(4) == "3.5"
+		and first.is_checked(5) == false and first.is_editable(1) and first.is_editable(3) and first.is_editable(5), "%s %s %s" % [first.get_text(1), first.get_range(3), first.get_text(4)])
 	var on_disk: Resource = ResourceLoader.load(table_path, "", ResourceLoader.CACHE_MODE_IGNORE)
 	check("every change is saved to the file", on_disk != null and on_disk.size() == 3 and on_disk.get_row(&"sword").display_name == "Iron Sword" and on_disk.get_row(&"gem").value == 400
 		and str(on_disk.get_row_names()) == "[&\"sword\", &\"potion\", &\"gem\"]", str(on_disk.get_row_names()) if on_disk else "not loadable")
@@ -204,7 +204,7 @@ func run(p: EditorPlugin) -> void:
 		for it in te._tree.get_root().get_children():
 			if it.get_text(0) == "potion":
 				potion_item = it
-		check("a Row Editor edit shows in the grid and is saved", potion_item != null and is_equal_approx(potion_item.get_range(4), 0.25)
+		check("a Row Editor edit shows in the grid and is saved", potion_item != null and potion_item.get_text(4) == "0.25"
 			and is_equal_approx(ResourceLoader.load(table_path, "", ResourceLoader.CACHE_MODE_IGNORE).get_row(&"potion").weight, 0.25))
 	await tree.create_timer(0.5).timeout
 	EditorInterface.get_base_control().get_viewport().get_texture().get_image().save_png("res://tests/out/look_21_data_table.png")

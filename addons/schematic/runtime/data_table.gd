@@ -206,6 +206,10 @@ func from_csv(text: String) -> PackedStringArray:
 				continue
 			var parsed: Array = text_to_value(cells[c], columns[field])
 			if parsed[0]:
+				var typed: Variant = row.get(field)
+				if parsed[1] is Array and typed is Array and typed.is_typed() and not parsed[1].is_same_typed(typed):
+					# `[1, 2]` in the file, for a field that says what its elements are
+					parsed[1] = Array(parsed[1], typed.get_typed_builtin(), typed.get_typed_class_name(), typed.get_typed_script())
 				row.set(field, parsed[1])
 			else:
 				problems.append("Line %d: '%s' is not a valid %s for %s; the default is kept." % [r + 1, cells[c], type_string(int(columns[field].type)), field])
@@ -238,7 +242,8 @@ static func value_to_text(value: Variant, column: Dictionary) -> String:
 						return parts[0]
 			return str(value)
 		TYPE_FLOAT:
-			return str(value)
+			var short := str(value)   # (14 decimals at most)
+			return short if short.to_float() == value else var_to_str(value)
 		TYPE_OBJECT:
 			return String(value.resource_path) if (value is Resource and value.resource_path != "") else ""
 	return var_to_str(value)

@@ -47,6 +47,7 @@ const C_ENUM := Color(0.0, 0.43, 0.39)
 
 static var _globals: Dictionary = {}  # class_name -> {base, path}
 static var _globals_stamp: int = -1
+static var constants: Dictionary = {}  # "Vector2.ONE" -> "Vector2(1, 1)", from the registry's list of built-in types
 static var _by_path: Dictionary = {}  # "res://script.gd" in quotes -> {base, path}, for scripts without a class name
 
 
@@ -332,30 +333,137 @@ static func lines_in_string(text: String) -> Array:
 	return out
 
 
+## A name in GDScript text, as a regular expression. Letters beyond a-z count (größe, скорость), as they do in GDScript.
+const NAME_RE := "[A-Za-z_\\x{80}-\\x{10FFFF}][0-9A-Za-z_\\x{80}-\\x{10FFFF}]*"
+
+
+## The text as a GDScript name: every character a name cannot have becomes a _ .
 static func ident(s: String) -> String:
 	var out := ""
 	for i in s.length():
 		var c := s[i]
 		var ok := (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_" or (c >= "0" and c <= "9")
+		if not ok and c.unicode_at(0) >= 0x80:
+			ok = ("_" + c).is_valid_unicode_identifier()
 		out += c if ok else "_"
-	if out == "" or (out[0] >= "0" and out[0] <= "9"):
+	if not out.is_valid_unicode_identifier():   # empty, or it starts with a digit
 		out = "_" + out
 	return out
 
 
-## Literal -> value (literals are stored as var_to_str text so they are valid GDScript).
+## True for a character of a name in GDScript text.
+static func is_word_char(c: String) -> bool:
+	return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_" or (c >= "0" and c <= "9") or (c != "" and c.unicode_at(0) >= 0x80)
+
+
+## Literal -> value (literals are stored as var_to_str text so they are valid GDScript). What only the running
+## script can know, such as one of its constants or a sum, gives the fallback.
 static func parse_literal(lit: String, fallback: Variant = null) -> Variant:
 	if lit == "":
 		return fallback
-	var v: Variant = str_to_var(lit)
+	var v: Variant = _read(lit)
+	if v == null and lit.contains("."):
+		v = _read(constants.get(lit, _leading_zeros(lit)))
+	if v == null and lit.begins_with("Color"):
+		v = _color(lit)
 	return fallback if v == null and lit != "null" else v
+
+
+## str_to_var, but null when it stopped halfway: it reads `2 * PI` as 2, `Vector2(1, 2) * 3` as Vector2(1, 2) and
+## `"a" + NAME` as "a".
+static func _read(lit: String) -> Variant:
+	if lit.begins_with("^\""):   # (a node path, which str_to_var knows by another form)
+		var path: Variant = _read(lit.substr(1))
+		return null if path == null else NodePath(path)
+	var v: Variant = str_to_var(lit)
+	match typeof(v):
+		TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH:
+			return v if _one_text(lit) else null
+		TYPE_INT, TYPE_FLOAT:
+			return v if lit.is_valid_float() else null
+		TYPE_VECTOR2, TYPE_VECTOR2I, TYPE_VECTOR3, TYPE_VECTOR3I, TYPE_VECTOR4, TYPE_VECTOR4I, TYPE_QUATERNION, TYPE_COLOR:
+			return v if lit.ends_with(")") and lit.count("(") == 1 else null
+	return v
+
+
+## True when the text has one string in it, and ends with it.
+static func _one_text(lit: String) -> bool:
+	if lit.begins_with("NodePath(") and lit.ends_with(")"):
+		lit = lit.trim_prefix("NodePath(").trim_suffix(")").strip_edges()
+	lit = lit.trim_prefix("&")
+	if lit.length() < 2 or lit[0] != "\"":
+		return false
+	var i := 1
+	while i < lit.length() and lit[i] != "\"":
+		i += 2 if lit[i] == "\\" else 1
+	return i == lit.length() - 1
+
+
+## The ways GDScript writes a color that str_to_var does not read: Color.RED, Color(1, 0, 0), Color("ff8800") and
+## the last two with an alpha. Null for anything else, such as a color made from a constant of the script.
+static func _color(lit: String) -> Variant:
+	if lit.begins_with("Color."):
+		var name := lit.trim_prefix("Color.")
+		return _named_color(name) if name == name.to_upper() else null
+	if not lit.begins_with("Color(") or not lit.ends_with(")"):
+		return null
+	var args := lit.trim_prefix("Color(").trim_suffix(")").split(",")
+	for i in args.size():
+		args[i] = args[i].strip_edges()
+	if args.size() == 3 and Array(args).all(func(a): return a.is_valid_float()):
+		return Color(args[0].to_float(), args[1].to_float(), args[2].to_float())
+	if args.size() > 2:
+		return null
+	var first := args[0]
+	if first == "" and args.size() == 1:
+		return Color()
+	var base: Variant = null
+	if first.begins_with("Color."):
+		base = _color(first)
+	elif first.length() > 2 and first[0] in "\"'" and first.ends_with(first[0]):
+		base = _named_color(first.substr(1, first.length() - 2))
+	if base == null or args.size() == 1:
+		return base
+	return Color(base, args[1].to_float()) if args[1].is_valid_float() else null
+
+
+## The color with a name or an HTML code, null when there is none.
+static func _named_color(name: String) -> Variant:
+	var c := Color.from_string(name, Color.BLACK)
+	return c if c == Color.from_string(name, Color.WHITE) else null
+
+
+## `.5` as `0.5`, which GDScript reads the same but str_to_var only reads the second way. Text in quotes stays as
+## it is.
+static func _leading_zeros(lit: String) -> String:
+	var out := ""
+	var quote := ""
+	var i := 0
+	while i < lit.length():
+		var c := lit[i]
+		if quote != "":
+			if c == "\\":
+				out += c
+				i += 1
+				c = lit.substr(i, 1)
+			elif c == quote:
+				quote = ""
+		elif c == "\"" or c == "'":
+			quote = c
+		elif c == "." and lit.substr(i + 1, 1).is_valid_int() and (i == 0 or lit[i - 1] in " \t\n(,[{:+-"):
+			out += "0"
+		out += c
+		i += 1
+	return out
 
 
 static func to_literal(v: Variant) -> String:
 	match typeof(v):
 		TYPE_FLOAT:
+			if not is_finite(v):
+				return "NAN" if is_nan(v) else ("INF" if v > 0.0 else "-INF")
 			var s := var_to_str(v)
-			return s if (s.contains(".") or s.contains("e") or s.contains("inf") or s.contains("nan")) else s + ".0"
+			return s if (s.contains(".") or s.contains("e")) else s + ".0"
 		TYPE_NIL:
 			return "null"
 		TYPE_OBJECT:

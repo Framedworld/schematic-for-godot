@@ -8,7 +8,7 @@ const T := preload("res://addons/schematic/core/sc_types.gd")
 const PAD := Vector2(34, 14)   # room for the axis labels
 const HIT := 9.0
 
-var keys: Array = []           # [[time, value]] as floats, kept sorted by time
+var keys: Array = []           # [[time, value, code]], kept sorted by time; a key's code is as written until it is dragged
 var length := 1.0
 var smooth := false
 var on_change: Callable
@@ -19,12 +19,14 @@ var _drag := -1
 var _hover := -1
 var _selected := -1
 var _moved := false
+var _grabbed: Array = []       # the dragged key as it was, and
+var _grabbed_at := Vector2()   # where the mouse took hold of it
 
 
 func setup(p_keys: Array, p_length: float, p_smooth: bool, p_on_change: Callable) -> void:
 	keys = []
 	for k in p_keys:
-		keys.append([float(k[0]), float(T.parse_literal(String(k[1]), 0.0))])
+		keys.append([float(k[0]), value_of(String(k[1])), String(k[1])])
 	keys.sort_custom(func(a, b): return a[0] < b[0])
 	length = maxf(p_length, 0.01)
 	smooth = p_smooth
@@ -34,6 +36,16 @@ func setup(p_keys: Array, p_length: float, p_smooth: bool, p_on_change: Callable
 	mouse_default_cursor_shape = Control.CURSOR_CROSS
 	tooltip_text = "Drag a key to move it. Double-click to add a key. Right-click a key (or press Delete) to remove it."
 	_fit_range()
+
+
+## The number a key's code stands for: `2 * PI` too. For what only the running script knows, such as one of its
+## constants, the key is drawn at 0.
+static func value_of(code: String) -> float:
+	var value: Variant = T.parse_literal(code, 0.0 if code == "" else null)
+	if value == null:
+		var sum := Expression.new()
+		value = sum.execute([], null, false) if sum.parse(code) == OK else null
+	return float(value) if typeof(value) in [TYPE_FLOAT, TYPE_INT] else 0.0
 
 
 func _fit_range() -> void:
@@ -63,7 +75,8 @@ func from_point(pt: Vector2) -> Array:
 	var a := _area()
 	var time := clampf((pt.x - a.position.x) / a.size.x, 0.0, 1.0) * length
 	var value := _lo + clampf((a.end.y - pt.y) / a.size.y, 0.0, 1.0) * (_hi - _lo)
-	return [snappedf(time, 0.01), snappedf(value, 0.01)]
+	value = snappedf(value, 0.01)
+	return [snappedf(time, 0.01), value, T.to_literal(value)]
 
 
 func key_at(pt: Vector2) -> int:
@@ -95,7 +108,7 @@ func sample(time: float) -> float:
 func _commit() -> void:
 	var out := []
 	for k in keys:
-		out.append([k[0], T.to_literal(float(k[1]))])
+		out.append([k[0], k[2]])
 	if on_change.is_valid():
 		on_change.call(out)
 
@@ -113,6 +126,8 @@ func _gui_input(event: InputEvent) -> void:
 				_commit()
 			else:
 				_drag = hit
+				_grabbed = keys[hit] if hit != -1 else []
+				_grabbed_at = event.position
 				_selected = hit
 				_moved = false
 			queue_redraw()
@@ -135,7 +150,11 @@ func _gui_input(event: InputEvent) -> void:
 			# a key cannot pass its neighbours in time
 			var t_min: float = keys[_drag - 1][0] + 0.01 if _drag > 0 else 0.0
 			var t_max: float = keys[_drag + 1][0] - 0.01 if _drag < keys.size() - 1 else length
-			keys[_drag] = [clampf(moved[0], t_min, maxf(t_min, t_max)), moved[1]]
+			if absf(event.position.y - _grabbed_at.y) < 4.0:   # moved in time only: its value stays as written
+				moved = _grabbed.duplicate()
+				moved[0] = from_point(event.position)[0]
+			moved[0] = clampf(moved[0], t_min, maxf(t_min, t_max))
+			keys[_drag] = moved
 			_moved = true
 			queue_redraw()
 		else:
@@ -195,4 +214,4 @@ func _draw() -> void:
 		var col := Color(1.0, 0.72, 0.1) if i == _selected else Color.WHITE
 		draw_colored_polygon(PackedVector2Array([c + Vector2(0, -r), c + Vector2(r, 0), c + Vector2(0, r), c + Vector2(-r, 0)]), col)
 		if i == _drag or i == _selected:
-			draw_string(font, c + Vector2(9, -7), "%s, %s" % [String.num(keys[i][0], 2), String.num(keys[i][1], 2)], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.9))
+			draw_string(font, c + Vector2(9, -7), "%s, %s" % [String.num(keys[i][0], 2), String.num(keys[i][1], 2) if (String(keys[i][2]) == "" or String(keys[i][2]).is_valid_float()) else keys[i][2]], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.9))

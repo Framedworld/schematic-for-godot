@@ -124,7 +124,7 @@ func _ready() -> void:
 	if only.is_empty():
 		find("res://", paths)
 	for folder in only:
-		find("res://" + folder.trim_suffix("/"), paths)
+		find("res://" + folder.trim_prefix("res://").trim_suffix("/"), paths)
 	var files := []
 	for path in paths:
 		if path == library or not Model.is_schematic_file(path):

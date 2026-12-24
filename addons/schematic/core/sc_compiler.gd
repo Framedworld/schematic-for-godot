@@ -52,6 +52,8 @@ var _blocks: Array = []     # [{name, header, lines, gid, nid}]
 var _ready_pre: Array = []
 var _input_pre: Array = []
 var _fn_names: Dictionary = {}
+## Write Timelines the way versions up to 0.5.0 did (see SCSync.reimport: a file they wrote is not one edited by hand).
+var old_timelines := false
 
 var _g: Dictionary
 var _gid: int
@@ -175,6 +177,7 @@ func _compile_once(schematic: Dictionary) -> String:
 		_err(0, 0, "A function library can't have event dispatchers: it is never instanced, so nothing could bind to them")
 
 	var event_locals := []
+	var signal_names := _signal_names()
 	_find_inline_lambdas()
 	for src_graph in bp.graphs:
 		if src_graph.kind == "macro" or _lam_graphs.has(String(src_graph.name)):
@@ -254,7 +257,7 @@ func _compile_once(schematic: Dictionary) -> String:
 						_err(_gid, n.id, "Node signal events need a Node-derived schematic")
 						continue
 					var path := String(n.p.get("path", "."))
-					var fn := "_on_%s_%s" % ["self" if path == "." else T.ident(path.get_file()), T.ident(String(n.p.signal))]
+					var fn := String(signal_names["%d:%d" % [int(g.id), int(n.id)]])
 					if _block(fn, "func %s(%s) -> void:" % [fn, _param_list(n.p.get("args", []))], n, "then"):
 						var src := "" if path == "." else "get_node(^\"%s\")." % path.c_escape()
 						_ready_pre.append([1, "%s%s.connect(%s)" % [src, n.p.signal, fn], _gid, n.id])
@@ -293,6 +296,41 @@ func _compile_once(schematic: Dictionary) -> String:
 			if b.name != "_ready" and (b.get("event", false) or b.name == "_unhandled_input"):
 				b.lines = guard + b.lines
 	return _assemble()
+
+
+## The function each signal event is written as ("graph:node" -> name): _on_<node>_<signal>. When another node of
+## that name has the same signal in use, or the schematic has a function called that, the later ones carry their
+## whole path (_on_Right_Button_pressed), and a number if that is taken too. The order is that of the nodes' ids, so
+## moving a node renames nothing.
+func _signal_names() -> Dictionary:
+	var taken := {}   # name -> "path signal" it stands for ("" for a function of the schematic)
+	var found := []
+	for g in bp.graphs:
+		if String(g.kind) == "function":
+			taken[T.ident(String(g.name))] = ""
+		if String(g.kind) != "event":
+			continue
+		for n in g.nodes:
+			match String(n.kind):
+				"custom_event", "event":
+					taken[T.ident(String(n.p.get("name", "")))] = ""
+				"signal_event":
+					found.append([int(g.id), int(n.id), String(n.p.get("path", ".")), String(n.p.signal)])
+	found.sort_custom(func(a, b): return a[0] < b[0] if a[0] != b[0] else a[1] < b[1])
+	var out := {}
+	for f in found:
+		var path := String(f[2])
+		var sig := T.ident(String(f[3]))
+		var what := "%s %s" % [path, sig]
+		var stem := "_on_" + ("self" if path == "." else T.ident(path.get_file()))
+		var more := 1
+		while taken.get("%s_%s" % [stem, sig], what) != what:
+			# (the same signal of the same node twice is left as it is: _block reports it)
+			stem = "_on_" + ("self" if path == "." else T.ident(path)) + ("" if more == 1 else "_%d" % more)
+			more += 1
+		taken["%s_%s" % [stem, sig]] = what
+		out["%d:%d" % [f[0], f[1]]] = "%s_%s" % [stem, sig]
+	return out
 
 
 # ---------------------------------------------------------------- interfaces
@@ -590,6 +628,13 @@ func _declare_in_place(lines: Array, name: String, hint: String, infer := false)
 		var value := text.substr(name.length() + 3)
 		if value.contains(name) and _replace_word(value, name, "\u0001") != value:
 			return false
+		# (the deeper lines right after it are the body of a lambda in the value, which can't read what is being declared)
+		var j := i + 1
+		while j < lines.size() and int(lines[j][0]) > int(lines[i][0]):
+			var inner := String(lines[j][1])
+			if inner.contains(name) and _replace_word(inner, name, "\u0001") != inner and not (lines[j].size() > 2 and _lambda_declares(int(lines[j][2]), name)):
+				return false
+			j += 1
 		starts.append(i)
 		depth = int(lines[i][0])
 	if not used:
@@ -597,29 +642,34 @@ func _declare_in_place(lines: Array, name: String, hint: String, infer := false)
 	for i in starts:
 		# a value that continues on the following lines (a multi-line literal) is still one statement
 		var value := String(lines[i][1]).substr(name.length() + 3)
+		var set_node := _local_set_of(lines[i])
+		var own_form := String(set_node.get("p", {}).get("decl", ""))
+		var type := hint if own_form in ["", ":="] else own_form.trim_prefix("-")   # (declared in another way by this block)
+		var by_value := infer if own_form == "" else own_form == ":="
 		# (a declaration written "var x: Type" stays that, even where another block declares the name with ":=";
 		# an enum's starts at its first value, which the importer gives as `(0 as Enum)`)
-		var bare_default := _declared_bare(lines[i]) and hint != "" and (value == T.default_literal(hint) or value == "(0 as %s)" % hint)
-		if infer and not bare_default:
+		var bare := bool(set_node.get("p", {}).get("bare", false))   # an imported `var x` / `var x: Type`, without a value
+		var bare_default := bare and type != "" and (value == T.default_literal(type) or value == "(0 as %s)" % type)
+		if by_value and not bare_default:
 			lines[i][1] = "var %s := %s" % [name, value]
 		elif bare_default:
-			lines[i][1] = "var %s: %s" % [name, hint]   # written as "var x: Vector3": that already starts at Vector3()
-		elif _declared_bare(lines[i]) and hint == "" and value == "null":
+			lines[i][1] = "var %s: %s" % [name, type]   # written as "var x: Vector3": that already starts at Vector3()
+		elif bare and type == "" and value == "null":
 			lines[i][1] = "var %s" % name
 		else:
-			lines[i][1] = "var %s%s = %s" % [name, (": " + hint) if hint != "" else "", value]
+			lines[i][1] = "var %s%s = %s" % [name, (": " + type) if type != "" else "", value]
 	return true
 
 
-## True when the line comes from a Set node an imported `var x` / `var x: Type` (no value) became.
-func _declared_bare(line: Array) -> bool:
+## The Set node of a local that a line comes from, {} if it comes from anything else.
+func _local_set_of(line: Array) -> Dictionary:
 	if line.size() < 4:
-		return false
+		return {}
 	var graph := Model.find_graph(bp, int(line[2]))
 	if graph.is_empty():
-		return false
+		return {}
 	var node := Model.find_node(graph, int(line[3]))
-	return not node.is_empty() and String(node.kind) == "local_set" and bool(node.p.get("bare", false))
+	return node if not node.is_empty() and String(node.kind) == "local_set" else {}
 
 
 ## A local of the EventGraph belongs to the whole graph, so it can carry a value from one event to another
@@ -699,7 +749,7 @@ func _lambda_declares(lgid: int, name: String) -> bool:
 			if T.ident(String(g.inputs[i][0])) == name:
 				return true
 		for loc in g.get("locals", []):
-			if T.ident(String(loc.name)) == name:
+			if T.ident(String(loc.name)) == name and not bool(loc.get("param", false)):   # (one it assigns to: seen above)
 				return true
 		for n in g.nodes:
 			if String(n.get("p", {}).get("var", "")) == name:
@@ -771,7 +821,7 @@ static func _named_as_property(text: String, name: String) -> bool:
 static func drop_inferred(schematic: Dictionary, code: String, bad_lines: Array) -> int:
 	var names := {}
 	var lines := code.split("\n")
-	var decl := RegEx.create_from_string("^\\s*var ([A-Za-z_][A-Za-z0-9_]*) := ")
+	var decl := RegEx.create_from_string("^\\s*var (%s) := " % T.NAME_RE)
 	for ln in bad_lines:
 		if int(ln) >= 1 and int(ln) <= lines.size():
 			var m := decl.search(lines[int(ln) - 1])
@@ -799,7 +849,42 @@ func _counted(last: String) -> String:
 			depth -= 1
 			if depth < 0:
 				return ""
-	return inner if depth == 0 and inner.strip_edges() != "" else ""
+	return inner if depth == 0 and inner.strip_edges() != "" and _sums(inner) else ""
+
+
+## True when ` - 1` or ` + 1` written after `text` is applied to the whole of it: outside brackets and strings it
+## has no operator that binds less than a sum does (`a if b else c`, `a or b`, `a << b` ...).
+static func _sums(text: String) -> bool:
+	var word := ""
+	var quote := ""
+	var depth := 0
+	var i := 0
+	while i <= text.length():
+		var c := text[i] if i < text.length() else " "
+		if quote != "":
+			if c == "\\":
+				i += 1
+			elif c == quote:
+				quote = ""
+			i += 1
+			continue
+		if T.is_word_char(c):
+			word += c
+			i += 1
+			continue
+		if depth == 0 and word in ["if", "else", "or", "and", "not", "in", "is", "as"]:
+			return false
+		word = ""
+		if c == "\"" or c == "'":
+			quote = c
+		elif c in ["(", "[", "{"]:
+			depth += 1
+		elif c in [")", "]", "}"]:
+			depth -= 1
+		elif depth == 0 and (c in ["|", "^", "<", ">", "=", "!"] or (c == "&" and not (i + 1 < text.length() and text[i + 1] in ["\"", "'"]))):
+			return false
+		i += 1
+	return true
 
 
 func _param_list(params: Array) -> String:
@@ -852,6 +937,16 @@ func _d(n: Dictionary) -> Dictionary:
 	if not _desc.has(int(n.id)):
 		_desc[int(n.id)] = R.describe(n, bp, _g)
 	return _desc[int(n.id)]
+
+
+## The node's inputs with split pins put back together: one per argument (_in builds the value from the parts).
+func _whole_ins(n: Dictionary) -> Array:
+	return _d(n).ins if n.get("split", {}).is_empty() else R.describe_raw(n, bp, _g).ins
+
+
+## True when the pin was given something here: a wire, a value typed in, or parts of its own.
+func _is_set(n: Dictionary, pid: String) -> bool:
+	return _inw.has("%d:%s" % [int(n.id), pid]) or n.d.has(pid) or n.get("split", {}).has(pid)
 
 
 func _pin_in(n: Dictionary, pid: String) -> Dictionary:
@@ -1132,6 +1227,8 @@ func _expand(g: Dictionary) -> Dictionary:
 		var call: Dictionary = x.nodes[ci]
 		var cid := int(call.id)
 		var root := int(_origin.get(cid, cid))
+		for added in whole_pins(x, call, bp):
+			_origin[added] = root
 		x.nodes.remove_at(ci)
 		var ins_w := []
 		var outs_w := []
@@ -1148,7 +1245,7 @@ func _expand(g: Dictionary) -> Dictionary:
 		if guard > 300:
 			_err(int(g.id), root, "Macros are nested too deeply (a macro can't use itself)")
 			break
-		var m := R.macro_graph(bp, call.p)
+		var m := whole_ends(R.macro_graph(bp, call.p), bp)
 		if m.is_empty():
 			_err(int(g.id), root, ("Macro '%s' no longer exists" % call.p.get("name", "")) if String(call.p.get("lib", "")) == ""
 				else ("Macro '%s' is not in the library %s" % [call.p.get("name", ""), call.p.lib]))
@@ -1221,10 +1318,72 @@ func _expand(g: Dictionary) -> Dictionary:
 	return x
 
 
+## A macro's graph with every value whole on its Inputs and Outputs nodes, and wired to them, which is how the place that
+## uses the macro is wired: a value typed on Outputs comes from a node of its own.
+static func whole_ends(m: Dictionary, bp: Dictionary) -> Dictionary:
+	var is_end := func(n): return (n.kind in ["macro_in", "macro_out"] and n.has("split")) or (n.kind == "macro_out" and not n.get("d", {}).is_empty())
+	if not m.get("nodes", []).any(is_end):
+		return m
+	var out: Dictionary = m.duplicate(true)
+	for n in out.nodes.filter(is_end):
+		whole_pins(out, n, bp)
+		for pin in R.describe_raw(n, bp, out).ins if n.kind == "macro_out" else []:
+			var typed := String(n.d.get(pin.id, ""))
+			if typed != "" and not out.wires.any(func(w): return int(w[2]) == int(n.id) and w[3] == pin.id):
+				var value := Model.add_node(out, "const", Vector2(float(n.x) - 220.0, float(n.y)), {"expr": typed, "t": String(pin.type), "label": typed})
+				out.wires.append([int(value.id), "value", int(n.id), pin.id])
+	return out
+
+
+## Takes the splitting of a node's pins off the node: a Make node puts the parts of an input together, a Break node takes
+## an output apart. Returns the ids of the nodes it added.
+static func whole_pins(g: Dictionary, n: Dictionary, bp: Dictionary) -> Array:
+	var added := []
+	var split: Dictionary = n.get("split", {})
+	if split.is_empty():
+		return added
+	var d := R.describe_raw(n, bp, g)
+	for side in ["ins", "outs"]:
+		for pin in d[side]:
+			var type := String(pin.type)
+			if not split.has(pin.id) or not R.SPLIT.has(type):
+				continue
+			var members: Array = R.SPLIT[type][0]
+			var x := float(n.get("x", 0.0)) + (-220.0 if side == "ins" else 260.0)
+			var y := float(n.get("y", 0.0)) + 70.0 * added.size()
+			var between: Dictionary
+			if side == "ins":
+				var ctors: Array = R.api.types[type].ctor
+				between = Model.add_node(g, "ctor", Vector2(x, y), {"type": type, "i": ctors.find_custom(func(args): return args.size() == members.size())})
+			else:
+				between = Model.add_node(g, "break", Vector2(x, y), {"type": type})
+			for i in members.size():
+				var part := "%s~%s" % [pin.id, members[i]]
+				if side == "ins":
+					between.d["a%d" % i] = String(n.d.get(part, "1" if (members[i] in ["a", "w"] and type in ["Color", "Quaternion"]) else "0"))
+					n.d.erase(part)
+				for w in g.wires:
+					if side == "ins" and int(w[2]) == int(n.id) and String(w[3]) == part:
+						w[2] = int(between.id)
+						w[3] = "a%d" % i
+					elif side == "outs" and int(w[0]) == int(n.id) and String(w[1]) == part:
+						w[0] = int(between.id)
+						w[1] = "m_" + String(members[i])
+			g.wires.append([int(between.id), "ret", int(n.id), pin.id] if side == "ins" else [int(n.id), pin.id, int(between.id), "v"])
+			added.append(int(between.id))
+	n.erase("split")
+	return added
+
+
 # ---------------------------------------------------------------- timelines
 
 func _tl(n: Dictionary) -> String:
 	return "__tl_%s_%d_%d" % [T.ident(String(n.p.get("name", "tl"))).to_lower(), _gid, int(n.id)]
+
+
+## True when the timeline has an event track with keys in it.
+static func _tl_has_keys(n: Dictionary) -> bool:
+	return n.p.get("tracks", []).any(func(tr): return String(tr.get("type", "float")) == "event" and not tr.get("keys", []).is_empty())
 
 
 func _compile_timeline(n: Dictionary, is_node: bool) -> void:
@@ -1239,6 +1398,8 @@ func _compile_timeline(n: Dictionary, is_node: bool) -> void:
 	_member("var %s_time: float = 0.0" % tl, id)
 	_member("var %s_dir: float = 1.0" % tl, id)
 	_member("var %s_playing: bool = false" % tl, id)
+	if not old_timelines:
+		_member("var %s_runs: int = 0" % tl, id)   # which start of the timeline is the current one
 	var sample := []
 	var events := []   # [track ident, [key times]]
 	var names := {}
@@ -1274,15 +1435,22 @@ func _compile_timeline(n: Dictionary, is_node: bool) -> void:
 	var run := [
 		[1, "if %s_playing:" % tl], [2, "return"],
 		[1, "%s_playing = true" % tl],
-		[1, "while %s_playing:" % tl],
+	]
+	# Stopped (or finished) and played again before this loop wakes up, the timeline has a new loop: this one ends.
+	if not old_timelines:
+		run.append_array([[1, "%s_runs += 1" % tl], [1, "var run: int = %s_runs" % tl]])
+		if _tl_has_keys(n):
+			run.append([1, "var left := INF"])   # where the last step ended
+	run.append_array([
+		[1, ("while %s_playing:" % tl) if old_timelines else ("while %s_playing and run == %s_runs:" % [tl, tl])],
 		[2, "await get_tree().process_frame"],
-		[2, "if not %s_playing:" % tl], [3, "break"],
+		[2, ("if not %s_playing:" % tl) if old_timelines else ("if not %s_playing or run != %s_runs:" % [tl, tl])], [3, "break"],
 		[2, "var prev: float = %s_time" % tl],
 		[2, "%s_time += get_process_delta_time() * %s_dir" % [tl, tl]],
 		[2, "var raw: float = %s_time" % tl],
 		[2, "var tl_done := false"],
 		[2, "if %s_dir > 0.0 and %s_time >= %s:" % [tl, tl, length]],
-	]
+	])
 	if p.get("loop", false):
 		run.append([3, "%s_time = fmod(%s_time, %s)" % [tl, tl, length]])
 	else:
@@ -1294,16 +1462,36 @@ func _compile_timeline(n: Dictionary, is_node: bool) -> void:
 	else:
 		run.append([3, "%s_time = 0.0" % tl])
 		run.append([3, "tl_done = true"])
+	if _tl_has_keys(n) and not old_timelines:
+		run.append([2, "var stop: float = %s_time" % tl])
 	run.append_array([[2, "%s_sample()" % tl], [2, "%s_update()" % tl]])
 	for ev in events:
-		# An event key fires when playback crosses its time, in either direction.
+		# An event key fires when playback crosses its time, in either direction (see __sc_key_hit).
 		_block("%s_ev_%s" % [tl, ev[0]], "func %s_ev_%s() -> void:" % [tl, ev[0]], n, "e_" + String(ev[0]))
 		if ev[1].is_empty():
 			continue
 		run.append([2, "for key_time in [%s]:" % ", ".join(ev[1])])
-		run.append([3, "if (%s_dir > 0.0 and prev < key_time and raw >= key_time) or (%s_dir < 0.0 and prev > key_time and raw <= key_time):" % [tl, tl]])
+		if old_timelines:
+			run.append([3, "if (%s_dir > 0.0 and prev < key_time and raw >= key_time) or (%s_dir < 0.0 and prev > key_time and raw <= key_time):" % [tl, tl]])
+			run.append([4, "%s_ev_%s()" % [tl, ev[0]]])
+			continue
+		run.append([3, "if __sc_key_hit(key_time, prev, raw, %s, %s, prev != left):" % [length, "true" if p.get("loop", false) else "false"]])
 		run.append([4, "%s_ev_%s()" % [tl, ev[0]]])
-	run.append_array([[2, "if tl_done:"], [3, "%s_playing = false" % tl], [3, "%s_finished()" % tl]])
+		if not _helpers.has("__sc_key_hit"):
+			# from `prev` to `raw` (the time before it is wrapped or stopped at an end). The first step from where the
+			# timeline starts, or is set to, also counts the key it starts on; one that wraps, the stretch from the other end on.
+			_helpers["__sc_key_hit"] = ["func __sc_key_hit(key: float, prev: float, raw: float, length: float, loops: bool, first: bool) -> bool:", [
+				[1, "if raw > prev:", 0, 0],
+				[2, "return (prev < key and raw >= key) or (first and prev == key and key < length) or (loops and raw >= key + length)", 0, 0],
+				[1, "if raw < prev:", 0, 0],
+				[2, "return (prev > key and raw <= key) or (first and prev == key and key > 0.0) or (loops and raw <= key - length)", 0, 0],
+				[1, "return false", 0, 0]]]
+	if old_timelines:
+		run.append_array([[2, "if tl_done:"], [3, "%s_playing = false" % tl], [3, "%s_finished()" % tl]])
+	else:
+		if _tl_has_keys(n):
+			run.append_array([[2, "if raw != prev:"], [3, "left = stop"]])
+		run.append_array([[2, "if tl_done and run == %s_runs:" % tl], [3, "%s_playing = false" % tl], [3, "%s_finished()" % tl]])
 	for l in run:
 		l.append(_gid)
 		l.append(shown)
@@ -1447,7 +1635,7 @@ func _lambda_from_closure(n: Dictionary, scope: Dictionary) -> String:
 ## it is called rather than when it is made). "" if not.
 func _capture_name(n: Dictionary, pin: String, expr: String) -> String:
 	var key := "%d:%s" % [int(n.id), pin]
-	if not _inw.has(key) or not expr.is_valid_identifier() or expr.begins_with("__") or expr in KEYWORDS:
+	if not _inw.has(key) or not expr.is_valid_unicode_identifier() or expr.begins_with("__") or expr in KEYWORDS:
 		return ""
 	var src: Dictionary = _nodes.get(int(_inw[key][0]), {})
 	var guard := 0
@@ -1586,7 +1774,7 @@ func _inline_lambda(lg: Dictionary, outer: Array, at: Array, scope: Dictionary) 
 	# A name the lambda declares that the code around it has declared already (a loop variable both number by node
 	# id, say) is one GDScript refuses: the lambda's own is given a name of its own. Every use of that name in the
 	# lambda is its own (what it reads from outside comes in under the captured names).
-	var declared := RegEx.create_from_string("(?:^|[^A-Za-z0-9_.])(?:var|for)\\s+([A-Za-z_][A-Za-z0-9_]*)")
+	var declared := RegEx.create_from_string("(?:^|[^A-Za-z0-9_.])(?:var|for)\\s+(%s)" % T.NAME_RE)
 	var renames := {}
 	var all_text := "\n".join(lines.map(func(l): return String(l[1])))
 	for l in lines:
@@ -2099,7 +2287,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			# if the target has the function, call it; otherwise the outputs keep their defaults
 			var ig := R.interface_function(String(p.get("iface", "")), String(p.get("fn", "")))
 			var it := _in(n, "target", scope)
-			if not it.is_valid_identifier() and it != "self":
+			if not it.is_valid_unicode_identifier() and it != "self":
 				_decl("target_%d" % id, "Object", it, ind, id, scope)
 				it = _scoped("target_%d" % id, n, scope, id)
 			var iargs := PackedStringArray()
@@ -2147,6 +2335,8 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			var set_name := T.ident(String(p.name))
 			if n.kind == "local_set":
 				set_name = String(_rename.get(set_name, set_name))   # a captured value the lambda being written inline changes
+			else:
+				set_name = _member_ref(set_name, scope)
 			if String(p.get("part", "")) != "" or String(p.get("op", "")) != "":
 				var held := set_name + (("." + String(p.part)) if String(p.get("part", "")) != "" else "")
 				_line(ind, "%s %s= %s" % [held, String(p.get("op", "")), _in(n, "value", scope)], id)
@@ -2165,8 +2355,10 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			return _follow(id, "then")
 		"code":
 			var text := String(p.get("code", "pass"))
+			var given := {}
 			for nm in p.get("ins", []):
-				text = _replace_word(text, String(nm), _bracketed(_in(n, "x_" + String(nm), scope)))
+				given[String(nm)] = _bracketed(_in(n, "x_" + String(nm), scope))
+			text = _replace_words(text, given)
 			var code_lines := text.split("\n")
 			var in_string := T.lines_in_string(text)
 			var li := 0
@@ -2190,10 +2382,10 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			return _follow(id, "then")
 		"emit":
 			var args := PackedStringArray()
-			for pi in d.ins:
+			for pi in _whole_ins(n):
 				if pi.type != "exec":
 					args.append(_in(n, pi.id, scope))
-			_line(ind, "%s.emit(%s)" % [T.ident(String(p.name)), ", ".join(args)], id)
+			_line(ind, "%s.emit(%s)" % [_member_ref(T.ident(String(p.name)), scope), ", ".join(args)], id)
 			return _follow(id, "then")
 		"bind_signal", "unbind_signal":
 			var tg := _in(n, "target", scope)
@@ -2202,7 +2394,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 				_err(_gid, id, "Connect an event to the Event pin (drag from it and pick 'Event reference')")
 				return _follow(id, "then")
 			var fn := _in(n, "fn", scope)
-			var sig := ("" if tg == "self" else tg + ".") + String(p.signal)
+			var sig := _member_ref(String(p.signal), scope) if tg == "self" else tg + "." + String(p.signal)
 			if n.kind == "bind_signal":
 				_line(ind, "if not %s.is_connected(%s):" % [sig, fn], id)
 				_line(ind + 1, "%s.%s(%s)" % [sig, verb, fn], id)
@@ -2212,7 +2404,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			return _follow(id, "then")
 		"await_signal":
 			var tg := _in(n, "target", scope)
-			_line(ind, "await %s%s" % ["" if tg == "self" else tg + ".", p.signal], id)
+			_line(ind, "await " + (_member_ref(String(p.signal), scope) if tg == "self" else "%s.%s" % [tg, p.signal]), id)
 			return _follow(id, "then")
 		"new":
 			if _feeds_next_store(n, d) or (bool(p.get("inline", false)) and _feeds_next_step(n)):
@@ -2227,8 +2419,8 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			var scls := _out_type(n, "ret")
 			var inst := "(%s as PackedScene).instantiate()" % _in(n, "scene", scope)
 			_decl(v, scls, inst if (scls == "Node" or T.hint(scls) == "") else "%s as %s" % [inst, scls], ind, id, scope)
-			for pi in d.ins:
-				if String(pi.id).begins_with("x_") and (_inw.has("%d:%s" % [id, pi.id]) or n.d.has(pi.id)):
+			for pi in _whole_ins(n):
+				if String(pi.id).begins_with("x_") and _is_set(n, String(pi.id)):
 					_line(ind, "%s.set(&\"%s\", %s)" % [v, String(pi.id).trim_prefix("x_"), _in(n, pi.id, scope)], id)
 			if _inw.has("%d:xform" % id) or n.d.has("xform"):
 				_line(ind, "%s.transform = %s" % [v, _in(n, "xform", scope)], id)
@@ -2274,7 +2466,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 		"for":
 			var iv := _loop_var(n, "i_%d" % id, scope)
 			var last := _in(n, "last", scope)
-			var stop := str(int(last) + 1) if last.is_valid_int() else "%s + 1" % last
+			var stop := str(int(last) + 1) if last.is_valid_int() else ("%s + 1" % last if _sums(last) else "(%s) + 1" % last)
 			if _counted(last) != "":
 				stop = _counted(last)
 			var from := _in(n, "first", scope)
@@ -2297,7 +2489,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			_loop -= 1
 			return _follow(id, "completed")
 		"var_inc":
-			_line(ind, "%s %s 1" % [T.ident(String(p.name)), "+=" if int(p.get("by", 1)) > 0 else "-="], id)
+			_line(ind, "%s %s 1" % [_member_ref(T.ident(String(p.name)), scope), "+=" if int(p.get("by", 1)) > 0 else "-="], id)
 			return _follow(id, "then")
 		"multigate":
 			var q := "__multigate_%d_%d" % [_gid, id]
@@ -2482,7 +2674,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			return STOP
 		"fn_return":
 			var vals := PackedStringArray()
-			for pi in d.ins:
+			for pi in _whole_ins(n):
 				if pi.type != "exec":
 					vals.append(_in(n, pi.id, scope))
 			if vals.is_empty():
@@ -2678,25 +2870,39 @@ static func _binds_tighter(src: Dictionary, n: Dictionary, pid: String) -> bool:
 
 ## Replaces every whole-word use of `word` in GDScript text, leaving string literals, comments and `.member` names alone.
 static func _replace_word(text: String, word: String, with: String) -> String:
+	return _replace_words(text, {word: with})
+
+
+## The text with every name that is a key of `with` replaced by its value, all in one pass: what is put in is not
+## searched again, so two names can swap places. Strings, comments, node paths ($A/b, %b), members of something
+## (x.b) and calls (b(), always a function's name) are left alone.
+## (`calls`: also a call's name, for renaming a function.)
+static func _replace_words(text: String, with: Dictionary, calls := false) -> String:
 	var out := ""
 	var quote := ""
+	var last := ""   # the token before (one character of an operator): tells a node path's % from a remainder
+	var depth := 0
 	var i := 0
 	var n := text.length()
 	while i < n:
 		var c := text[i]
 		if quote != "":
-			out += c
 			if c == "\\" and i + 1 < n:
-				i += 1
-				out += text[i]
-			elif c == quote:
+				out += text.substr(i, 2)
+				i += 2
+			elif text.substr(i, quote.length()) == quote:
+				out += quote
+				i += quote.length()
+				last = quote
 				quote = ""
-			i += 1
+			else:
+				out += c
+				i += 1
 			continue
 		if c == "\"" or c == "'":
-			quote = c
-			out += c
-			i += 1
+			quote = c.repeat(3) if text.substr(i, 3) == c.repeat(3) else c
+			out += quote
+			i += quote.length()
 			continue
 		if c == "#":
 			# a comment, to the end of its line: no word in it is a use, and a quote in it (the director's) opens no string
@@ -2706,17 +2912,52 @@ static func _replace_word(text: String, word: String, with: String) -> String:
 			out += text.substr(i, nl - i)
 			i = nl
 			continue
-		if text.substr(i, word.length()) == word:
-			var before := text[i - 1] if i > 0 else " "
-			var after := text[i + word.length()] if i + word.length() < n else " "
-			var is_word := func(ch: String) -> bool: return ch == "_" or ch.is_valid_int() or (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z")
-			if not is_word.call(before) and before != "." and not is_word.call(after):
-				out += with
-				i += word.length()
-				continue
+		if c == "$" or (c == "%" and i + 1 < n and T.is_word_char(text[i + 1]) and not _ends_a_value(last)):
+			# $Node/Path, %UniqueName: names of nodes ($"..." is a string, above)
+			var j := i + 1
+			while j < n and (T.is_word_char(text[j]) or text[j] in ["/", "%"] or text.substr(j, 2) == ".." or (text[j] == "." and text[j - 1] == ".")):
+				j += 1
+			out += text.substr(i, j - i)
+			i = j
+			last = "node"
+			continue
+		if T.is_word_char(c):
+			var j := i + 1
+			while j < n and T.is_word_char(text[j]):
+				j += 1
+			var word := text.substr(i, j - i)
+			var raw_string := word == "r" and j < n and text[j] in ["\"", "'"]
+			var after := j
+			while after < n and text[after] in [" ", "\t"]:
+				after += 1
+			var called := not calls and after < n and text[after] == "("   # `size()` is the function, also where a local is called size
+			out += String(with[word]) if with.has(word) and last != "." and not raw_string and not called else word
+			i = j
+			last = word
+			continue
+		if c == "\\" and i + 1 < n:   # the statement goes on in the next line
+			out += text.substr(i, 2)
+			i += 2
+			continue
+		if c == "\n":
+			if depth == 0 and last != ".":
+				last = ""   # a new statement
+		elif c != " " and c != "\t" and c != "\r":
+			last = c
+			if c in ["(", "[", "{"]:
+				depth += 1
+			elif c in [")", "]", "}"]:
+				depth = maxi(depth - 1, 0)
 		out += c
 		i += 1
 	return out
+
+
+## True when a value can end with this token, so that a % after it is a remainder and not the start of a node path.
+static func _ends_a_value(tok: String) -> bool:
+	if tok == "" or tok in ["and", "or", "not", "in", "is", "as", "if", "elif", "else", "while", "for", "match", "return", "await", "when"]:
+		return false
+	return T.is_word_char(tok[-1]) or tok[-1] in [")", "]", "}", "\"", "'"]
 
 
 ## An expression put in place of a name in text (a code or expression node's input): in brackets, so that the
@@ -2724,7 +2965,7 @@ static func _replace_word(text: String, word: String, with: String) -> String:
 ## something in brackets of its own; a number stays in brackets: `(2).x` is not `2.x`).
 static func _bracketed(e: String) -> String:
 	var s := e.strip_edges()
-	if s.is_valid_identifier():
+	if s.is_valid_unicode_identifier():
 		return s
 	if s.length() >= 2 and s[0] in ["\"", "'"] and s[-1] == s[0] and not s.substr(1, s.length() - 2).contains(s[0]) and not s.contains("\\"):
 		return s
@@ -2776,7 +3017,7 @@ func _loop_var(n: Dictionary, numbered: String, scope: Dictionary) -> String:
 	var w := String(n.p.get("var", ""))
 	if w == "" or w == numbered:
 		return numbered
-	if not w.is_valid_identifier() or w in KEYWORDS or w.begins_with("__") or scope.has(w):
+	if not w.is_valid_unicode_identifier() or w in KEYWORDS or w.begins_with("__") or scope.has(w):
 		return numbered
 	for l in _g.locals:
 		if T.ident(String(l.name)) == w:
@@ -2825,10 +3066,15 @@ func _scoped(name: String, src: Dictionary, scope: Dictionary, consumer: int) ->
 	return name
 
 
-## The scope for the nodes under one case of a Match: the scope the Match is in, plus a mark (not a name a
-## variable could have) that says which case of which Match the code being written is inside.
+## The scope for the nodes under one case of a Match: the scope the Match is in, the names the case's pattern binds,
+## and a mark (not a name a variable could have) that says which case of which Match the code being written is inside.
 func _arm_scope(scope: Dictionary, match_id: int, arm: String) -> Dictionary:
 	var inside := scope.duplicate()
+	var cases: Array = _nodes[match_id].p.get("cases", [])
+	var at := int(arm.trim_prefix("case_")) if arm.begins_with("case_") else -1
+	if at >= 0 and at < cases.size() and String(cases[at][1]).contains("var "):
+		for m in RegEx.create_from_string("\\bvar\\s+(%s)" % T.NAME_RE).search_all(String(cases[at][1])):
+			inside[m.get_string(1)] = true
 	inside["\u0001arm %d:%s" % [match_id, arm]] = true
 	return inside
 
@@ -2885,7 +3131,7 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 			var param_name := _event_pin_name(src, pin.trim_prefix("p_"))
 			return String(_rename.get(param_name, param_name)) if src.kind == "fn_entry" else param_name
 		"var_get", "var_set":
-			return T.ident(String(p.name))
+			return _member_ref(T.ident(String(p.name)), scope)
 		"local_get", "local_set":
 			var local_name := T.ident(String(p.name))
 			return String(_rename.get(local_name, local_name))
@@ -2945,7 +3191,7 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 				if not lambda_notes.has(String(p.fn)):
 					lambda_notes[String(p.fn)] = "its reference (or the Bind of what it captures) is inside a macro or used twice" if _origin.has(int(src.id)) or int(lg.lambda) == 0 \
 						else "it is bound to values that are not all simply what it captures (or inside a macro)"
-			return T.ident(String(p.fn))
+			return _member_ref(T.ident(String(p.fn)), scope)
 		"op":
 			var op := String(p.op)
 			if String(p.get("r", "")) == "":
@@ -2953,7 +3199,7 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 			return "(%s %s %s)" % [_in(src, "a", scope), op, _in(src, "b", scope)]
 		"ctor":
 			var args := PackedStringArray()
-			for pi in d.ins:
+			for pi in _whole_ins(src):
 				args.append(_in(src, pi.id, scope))
 			return "%s(%s)" % [p.type, ", ".join(args)]
 		"break":
@@ -2967,7 +3213,7 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 			return "{%s}" % ", ".join(pairs)
 		"make_array":
 			var items := PackedStringArray()
-			for pi in d.ins:
+			for pi in _whole_ins(src):
 				items.append(_in(src, pi.id, scope))
 			return "[%s]" % ", ".join(items)
 		"index":
@@ -2975,9 +3221,10 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 		"expr":
 			# written straight into the line (no call): each input name is replaced by what is wired to it
 			var expr_text := String(p.get("code", "null"))
+			var given := {}
 			for nm in p.get("ins", []):
-				expr_text = _replace_word(expr_text, T.ident(String(nm)), _bracketed(_in(src, "x_" + String(nm), scope)))
-			return "(%s)" % expr_text
+				given[T.ident(String(nm))] = _bracketed(_in(src, "x_" + String(nm), scope))
+			return "(%s)" % _replace_words(expr_text, given)
 		"tpl":
 			var t: Dictionary = R.template_of(p)
 			if d.pure:
@@ -3006,13 +3253,13 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 			var dkey := _loop_ref(src, "key_%d" % src.id, scope, consumer)
 			return dkey if pin == "key" else "%s[%s]" % [_in(src, "dict", scope), dkey]
 		"var_inc":
-			return T.ident(String(p.name))
+			return _member_ref(T.ident(String(p.name)), scope)
 		"math":
 			var mop := String(p.get("op", "+"))
 			if mop == "not":
 				return "(not %s)" % _in(src, "a0", scope)
 			var parts := PackedStringArray()
-			for pi in d.ins:
+			for pi in _whole_ins(src):
 				parts.append(_in(src, pi.id, scope))
 			return "(%s)" % (" %s " % mop).join(parts)
 		"format":
@@ -3071,7 +3318,7 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 
 func _tpl_subs(n: Dictionary, t: Dictionary, scope: Dictionary) -> Dictionary:
 	var subs := {"id": str(int(n.id))}   # {id} makes a name unique to this node
-	for pi in _d(n).ins:
+	for pi in _whole_ins(n):
 		if pi.type != "exec":
 			subs[pi.id] = _in(n, pi.id, scope)
 	if t.has("helper"):
@@ -3253,7 +3500,37 @@ func _same_value(key_a: String, key_b: String, node_a: Dictionary, node_b: Dicti
 
 func _prop_expr(n: Dictionary, scope: Dictionary) -> String:
 	var tg := _in(n, "target", scope)
-	return String(n.p.prop) if tg == "self" else "%s.%s" % [tg, n.p.prop]
+	return _member_ref(String(n.p.prop), scope) if tg == "self" else "%s.%s" % [tg, n.p.prop]
+
+
+## A member of the script (a variable, a property of its class, a signal, a function) by its name: `self.name`
+## where a parameter, a local or a loop variable has that name too, which is what the bare name would mean there.
+func _member_ref(name: String, scope: Dictionary) -> String:
+	return "self." + name if _hidden(name, scope) else name
+
+
+func _hidden(name: String, scope: Dictionary) -> bool:
+	if bool(_g.get("static", false)) or _lib:
+		return false   # (there is no self to go through)
+	if scope.has(name):
+		return true
+	for around in _visible:
+		if around.has(name):
+			return true
+	for l in _g.locals:
+		if T.ident(String(l.name)) == name:
+			return true
+	if String(_g.kind) == "function":
+		return _g.inputs.any(func(inp): return T.ident(String(inp[0])) == name)
+	var entry: Dictionary = _nodes.get(_entry_id, {})
+	match String(entry.get("kind", "")):
+		"event", "custom_event", "signal_event":
+			for po in _d(entry).outs:
+				if po.type != "exec" and _event_pin_name(entry, String(po.id).trim_prefix("p_")) == name:
+					return true
+		"input_action", "key_event":
+			return name == "event"
+	return false
 
 
 func _call_expr(n: Dictionary, scope: Dictionary) -> String:
@@ -3262,12 +3539,11 @@ func _call_expr(n: Dictionary, scope: Dictionary) -> String:
 		var as_lambda := _lambda_from_bind(n, scope)
 		if as_lambda != "":
 			return as_lambda
-	var d := _d(n)
-	var pins: Array = d.ins.filter(func(pi): return pi.type != "exec" and pi.id != "target")
+	var pins: Array = _whole_ins(n).filter(func(pi): return pi.type != "exec" and pi.id != "target")
 	# Drop trailing arguments that are still at their declared default.
 	while not pins.is_empty():
 		var lastp: Dictionary = pins[-1]
-		if lastp.has("def") and not _inw.has("%d:%s" % [n.id, lastp.id]) and not n.d.has(lastp.id) and not String(lastp.id).begins_with("v"):
+		if lastp.has("def") and not _is_set(n, String(lastp.id)) and not String(lastp.id).begins_with("v"):
 			pins.pop_back()
 		else:
 			break
@@ -3342,6 +3618,6 @@ func _event_pin_name(n: Dictionary, engine_name: String) -> String:
 ## by the importer), else the engine's own.
 func _event_arg(n: Dictionary, index: int, engine_name: String) -> String:
 	var names: Array = n.get("p", {}).get("names", [])
-	if index < names.size() and String(names[index]).is_valid_identifier():
+	if index < names.size() and String(names[index]).is_valid_unicode_identifier():
 		return String(names[index])
 	return T.ident(engine_name)

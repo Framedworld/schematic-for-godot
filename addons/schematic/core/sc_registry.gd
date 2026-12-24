@@ -207,6 +207,10 @@ static func ensure_api() -> void:
 			api = parsed
 	if api.is_empty():
 		api = {"utils": [], "types": {}, "enums": {}, "docs": {}}
+	for type in api.types:
+		for c in api.types[type].get("const", []):
+			if not String(c[2]).contains("inf"):   # (inf is no GDScript: Vector2.INF stays a name)
+				T.constants["%s.%s" % [type, c[0]]] = String(c[2])
 	# The utility functions and built-in type methods offered as nodes come from this file, made from one Godot
 	# version (tools/gen_api.py, from the oldest version supported). On an older engine some of them do not exist.
 	var made_for: Array = api.get("engine", [])
@@ -839,9 +843,10 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			if not d.pure:
 				d.ins.append(_exec_in())
 				d.outs.append(_exec_out())
-			for i in u.a.size():
+			var none: bool = bool(p.get("none", false)) and bool(u.v) and rt == ""   # print() with nothing in it
+			for i in (0 if none else u.a.size()):
 				d.ins.append(_pin("a%d" % i, nice(u.a[i][0]), api_type(u.a[i][1])))
-			if bool(u.v):
+			if bool(u.v) and not none:
 				for i in maxi(int(p.get("n", 1)) - u.a.size(), 0):
 					d.ins.append(_pin("v%d" % i, "Arg %d" % (i + u.a.size()), "any"))
 			if rt != "":

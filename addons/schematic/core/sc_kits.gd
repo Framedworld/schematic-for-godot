@@ -360,8 +360,8 @@ static func _scan() -> void:
 		return
 	if parley:
 		_read_parley_stores()
-	var used := RegEx.create_from_string("(?:get_var|set_var|has_var|erase_var)\\(&?\"([A-Za-z_][A-Za-z0-9_]*)\"")
-	var named := RegEx.create_from_string("_var: StringName = &\"([A-Za-z_][A-Za-z0-9_]*)\"")
+	var used := RegEx.create_from_string("(?:get_var|set_var|has_var|erase_var)\\(&?\"([A-Za-z_\\x{80}-\\x{10FFFF}][0-9A-Za-z_\\x{80}-\\x{10FFFF}]*)\"")
+	var named := RegEx.create_from_string("_var: StringName = &\"([A-Za-z_\\x{80}-\\x{10FFFF}][0-9A-Za-z_\\x{80}-\\x{10FFFF}]*)\"")
 	var pending := ["res://"]
 	var seen_files := 0
 	while not pending.is_empty() and seen_files < 6000:

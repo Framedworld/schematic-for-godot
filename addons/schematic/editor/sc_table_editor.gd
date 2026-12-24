@@ -181,14 +181,16 @@ func _fill_item(it: TreeItem, row_name: StringName, row: Resource) -> void:
 		var col: Dictionary = columns[i]
 		var c := i + 1
 		var value: Variant = row.get(col.name) if row else null
+		if value == null and int(col.type) != TYPE_OBJECT:
+			value = _column_default(col)   # a row that has no such field yet (see set_cell)
 		match int(col.type):
 			TYPE_BOOL:
 				it.set_cell_mode(c, TreeItem.CELL_MODE_CHECK)
 				it.set_checked(c, bool(value))
 				it.set_editable(c, true)
-			TYPE_INT, TYPE_FLOAT:
+			TYPE_INT:
 				it.set_cell_mode(c, TreeItem.CELL_MODE_RANGE)
-				if int(col.type) == TYPE_INT and int(col.get("hint", 0)) == PROPERTY_HINT_ENUM:
+				if int(col.get("hint", 0)) == PROPERTY_HINT_ENUM:
 					var labels := PackedStringArray()
 					var index := 0
 					var parts := String(col.hint_string).split(",")
@@ -200,12 +202,14 @@ func _fill_item(it: TreeItem, row_name: StringName, row: Resource) -> void:
 					it.set_text(c, ",".join(labels))
 					it.set_range(c, index)
 				else:
-					var is_float := int(col.type) == TYPE_FLOAT
-					it.set_range_config(c, -1e12, 1e12, 0.001 if is_float else 1.0)
-					it.set_range(c, float(value) if value != null else 0.0)
+					it.set_range_config(c, -1e12, 1e12, 1.0)
+					it.set_range(c, float(value))
+				it.set_editable(c, true)
+			TYPE_FLOAT:   # (as text: a number cell rounds to its step)
+				it.set_text(c, TableScript.value_to_text(value, col))
 				it.set_editable(c, true)
 			TYPE_STRING, TYPE_STRING_NAME:
-				it.set_text(c, String(value) if value != null else "")
+				it.set_text(c, String(value))
 				it.set_editable(c, true)
 			TYPE_COLOR:
 				it.set_text(c, "#" + (value as Color).to_html())
@@ -220,6 +224,16 @@ func _fill_item(it: TreeItem, row_name: StringName, row: Resource) -> void:
 					it.set_icon_max_width(c, 24)
 
 
+func _column_default(col: Dictionary) -> Variant:
+	var value: Variant = table.row_script.get_property_default_value(col.name) if table.row_script else null
+	if value == null and int(col.type) != TYPE_NIL:
+		var one := Array([], int(col.type), &"", null)
+		one.resize(1)   # filled with the empty value of its type
+		value = one[0]
+	return value
+
+
+## The value typed into a cell, or null when it is none for that column.
 func _cell_value(it: TreeItem, c: int) -> Variant:
 	var col: Dictionary = columns[c - 1]
 	match int(col.type):
@@ -233,12 +247,15 @@ func _cell_value(it: TreeItem, c: int) -> Variant:
 				return int(bits[1]) if bits.size() > 1 else index
 			return int(it.get_range(c))
 		TYPE_FLOAT:
-			return float(it.get_range(c))
+			var typed := it.get_text(c).strip_edges()
+			return typed.to_float() if typed.is_valid_float() else null
 		TYPE_STRING_NAME:
 			return StringName(it.get_text(c))
 	return it.get_text(c)
 
 
+## The tree cannot be cleared or filled while it handles the click or key that made the edit, so the change itself, which
+## redraws the grid, waits until that is over.
 func _on_item_edited() -> void:
 	if _filling or table == null:
 		return
@@ -247,12 +264,20 @@ func _on_item_edited() -> void:
 	var row_name := StringName(it.get_metadata(0))
 	if c == 0:
 		var wanted := StringName(it.get_text(0).strip_edges())
-		if wanted == row_name:
-			return
-		if not rename_row(row_name, wanted):
-			it.set_text(0, String(row_name))
+		if wanted != row_name:
+			_edit_done.call_deferred(table, func(): return rename_row(row_name, wanted))
 		return
-	set_cell(row_name, StringName(columns[c - 1].name), _cell_value(it, c))
+	var value: Variant = _cell_value(it, c)
+	var field := StringName(columns[c - 1].name)
+	_edit_done.call_deferred(table, func():
+		if value != null:
+			set_cell(row_name, field, value)
+		return value != null)
+
+
+func _edit_done(target: Resource, change: Callable) -> void:
+	if target == table and not change.call():
+		refresh()   # not taken: the cell shows what it was
 
 
 func _on_item_selected() -> void:
@@ -361,6 +386,13 @@ func set_cell(row_name: StringName, field: StringName, value: Variant) -> void:
 	if table == null or not table.has_row(row_name):
 		return
 	var row: Resource = table.get_row(row_name)
+	if not is_instance_of(row, table.row_script):   # made for another structure: it has no such field to set
+		var fitting := _as_row_of(table.row_script, row)
+		fitting.set(field, value)
+		var t := table
+		_commit("Edit %s" % field, func(): t.rows[row_name] = fitting, func(): t.rows[row_name] = row)
+		_select(row_name)
+		return
 	var before: Variant = row.get(field)
 	if typeof(before) == typeof(value) and before == value:
 		return
@@ -368,12 +400,57 @@ func set_cell(row_name: StringName, field: StringName, value: Variant) -> void:
 	_select(row_name)
 
 
+## Gives the table another structure. Its rows become rows of that structure and keep the values of the fields both have.
 func set_structure(script: Script) -> void:
-	if table == null:
+	if table == null or script == null:
 		return
-	var before: Script = table.row_script
 	var t := table
-	_commit("Set Row Structure", func(): t.row_script = script, func(): t.row_script = before)
+	var before: Script = t.row_script
+	var rows_before: Dictionary = t.rows.duplicate()
+	var rows_after := {}
+	for row_name in rows_before:
+		var row: Resource = rows_before[row_name]
+		rows_after[row_name] = row if is_instance_of(row, script) else _as_row_of(script, row)
+	_commit("Set Row Structure", func():
+		t.row_script = script
+		t.rows = rows_after.duplicate(), func():
+		t.row_script = before
+		t.rows = rows_before.duplicate())
+
+
+## Name -> property info of the variables a script and those it extends save. (An object of the script lists them too, but
+## in the editor, where scripts do not run, without saying which are the script's.)
+static func _stored_fields(script: Script) -> Dictionary:
+	var out := {}
+	while script != null:
+		for prop in script.get_script_property_list():
+			if int(prop.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE and int(prop.usage) & PROPERTY_USAGE_STORAGE and not out.has(prop.name):
+				out[prop.name] = prop
+		script = script.get_base_script()
+	return out
+
+
+func _as_row_of(script: Script, from: Resource) -> Resource:
+	var row: Resource = ClassDB.instantiate(script.get_instance_base_type())   # (as in the table's make_row)
+	row.set_script(script)
+	if from == null:
+		return row
+	var fields := _stored_fields(from.get_script())
+	var new_fields := _stored_fields(script)
+	for field in new_fields:
+		if not fields.has(field):
+			continue
+		var prop: Dictionary = new_fields[field]
+		var value: Variant = from.get(prop.name)
+		var type := int(prop.type)
+		var old: Dictionary = fields[prop.name]
+		if type in [TYPE_BOOL, TYPE_INT, TYPE_FLOAT] and typeof(value) in [TYPE_BOOL, TYPE_INT, TYPE_FLOAT] \
+				or type in [TYPE_STRING, TYPE_STRING_NAME] and typeof(value) in [TYPE_STRING, TYPE_STRING_NAME]:
+			row.set(prop.name, type_convert(value, type))
+		elif type == TYPE_NIL or (type == int(old.type) and (not type in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY]
+				or (prop.hint_string == old.hint_string and prop.class_name == old.class_name))):
+			row.set(prop.name, value)
+	return row
 
 
 func import_csv(text: String) -> PackedStringArray:

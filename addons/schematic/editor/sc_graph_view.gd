@@ -6,6 +6,7 @@ const T := preload("res://addons/schematic/core/sc_types.gd")
 const Model := preload("res://addons/schematic/core/sc_model.gd")
 const R := preload("res://addons/schematic/core/sc_registry.gd")
 const W := preload("res://addons/schematic/editor/sc_widgets.gd")
+const Compiler := preload("res://addons/schematic/core/sc_compiler.gd")
 const BPNode := preload("res://addons/schematic/editor/sc_graph_node.gd")
 
 const QUICK_KEYS := {KEY_B: ["branch", {}], KEY_S: ["sequence", {"n": 2}], KEY_D: ["delay", {}], KEY_F: ["for_each", {}],
@@ -931,6 +932,11 @@ func collapse_selection(as_function := false) -> void:
 				moved.append(n)
 	if moved.is_empty():
 		return
+	var with_locals := _locals_to_move(moved, as_function)
+	if with_locals.has("why"):
+		editor.toast(with_locals.why)
+		return
+	moved = moved.filter(func(n): return not with_locals.stay.has(int(n.id)))
 	var descs := {}
 	for n in moved:
 		descs[int(n.id)] = R.describe(n, bp, graph)
@@ -978,6 +984,8 @@ func collapse_selection(as_function := false) -> void:
 		var mg := Model.new_graph(bp, Model.unique_name("NewFunction" if as_function else "Collapsed", Model.member_names(bp)), "macro")
 		mg.inputs = []
 		mg.outputs = []
+		mg.locals = with_locals.locals
+		graph.locals = graph.get("locals", []).filter(func(l): return not with_locals.gone.has(String(l.name)))
 		var max_id := 0
 		for n in moved:
 			max_id = maxi(max_id, int(n.id))
@@ -987,9 +995,11 @@ func collapse_selection(as_function := false) -> void:
 		m_out.id = max_id + 2
 		mg.next_id = max_id + 3
 		var call := Model.add_node(graph, "macro", centre, {"name": mg.name})
+		if not with_locals.names.is_empty():
+			call.p["names"] = with_locals.names
 		var in_names := {}    # key -> macro input name
 		var out_names := {}
-		var taken_in := []
+		var taken_in: Array = mg.locals.map(func(l): return String(l.name))
 		var taken_out := []
 		var keep := []
 		for w in graph.wires:
@@ -1059,6 +1069,88 @@ func collapse_selection(as_function := false) -> void:
 	editor.mutate("Collapse to Function" if as_function else "Collapse to Macro", apply)
 
 
+## What collapsing `moved` does with the local variables of this graph those nodes use: {locals: the new graph's own,
+## gone: names that leave this graph, stay: ids of nodes that stay here and are wired in, names: a macro's `names`},
+## or {why} when it cannot be done.
+func _locals_to_move(moved: Array, as_function: bool) -> Dictionary:
+	var out := {"locals": [], "gone": {}, "stay": {}, "names": {}}
+	var inside := {}
+	for n in moved:
+		inside[int(n.id)] = true
+		if n.kind == "const" and n.p.has("of"):   # the name of a parameter of this graph, or one a Match case binds
+			out.stay[int(n.id)] = true
+	for l in graph.get("locals", []):
+		var nm := String(l.name)
+		var reads := []       # selected Get nodes
+		var writes := false   # the selection sets it
+		var in_code := false  # the selection has it in typed code
+		var outside := false  # a node that is not selected uses it
+		for n in graph.nodes:
+			var gets: bool = n.kind == "local_get" and String(n.p.get("name", "")) == nm
+			var sets: bool = (n.kind == "local_set" and String(n.p.get("name", "")) == nm) or (n.kind == "macro" and n.p.get("names", {}).values().has(nm))
+			var says := _says(n, nm)
+			if not inside.has(int(n.id)):
+				outside = outside or gets or sets or says
+				continue
+			if gets:
+				reads.append(int(n.id))
+			writes = writes or sets
+			in_code = in_code or says
+		if reads.is_empty() and not writes and not in_code:
+			continue
+		if not as_function:
+			# a macro is written in place: its local can be this very variable
+			out.locals.append(l.duplicate(true))
+			if outside or in_code:
+				out.names[nm] = nm
+			if not outside:
+				out.gone[nm] = true
+		elif outside and not writes and not in_code:
+			for id in reads:
+				out.stay[id] = true   # only read: the function is given the value
+		elif outside:
+			return {"why": "The local variable '%s' is also used by nodes you did not select. Select those too, or use Collapse to Macro." % nm}
+		elif not (reads.is_empty() and not in_code) and writes and _in_a_loop(inside):
+			return {"why": "The local variable '%s' may carry its value from one round of the loop to the next, which a function's own variable can't. Use Collapse to Macro." % nm}
+		else:
+			out.locals.append(l.duplicate(true))
+			out.gone[nm] = true
+	if out.stay.size() == moved.size():
+		return {"why": "Select the nodes that use these values too."}
+	return out
+
+
+## True when the code typed on a node (its own, or on its pins) has the name in it.
+func _says(n: Dictionary, nm: String) -> bool:
+	var texts: Array = n.get("d", {}).values()
+	if n.kind in ["code", "expr"] and not n.p.get("ins", []).has(nm):
+		texts.append(n.p.get("code", ""))
+	elif n.kind == "const" and not n.p.has("of"):
+		texts.append(n.p.get("expr", ""))
+	return texts.any(func(text): return String(text).contains(nm) and Compiler._replace_word(String(text), nm, "") != String(text))
+
+
+## True when the execution that reaches these nodes can come round again in the same call: from the body of a loop, or
+## by a wire back to them.
+func _in_a_loop(ids: Dictionary) -> bool:
+	var seen := {}
+	var next: Array = ids.keys()
+	while not next.is_empty():
+		var id: int = next.pop_back()
+		for w in graph.wires:
+			if int(w[2]) != id or (ids.has(id) and ids.has(int(w[0]))):
+				continue
+			var from := Model.find_node(graph, int(w[0]))
+			if from.is_empty() or not R.describe(from, bp, graph).outs.any(func(o): return o.id == w[1] and o.type == "exec"):
+				continue
+			if String(w[1]) == "body" or from.kind == "macro" or ids.has(int(w[0])):   # (what a macro repeats is its own affair)
+				return true
+			if not seen.has(int(w[0])):
+				seen[int(w[0])] = true
+				next.append(int(w[0]))
+	return false
+
+
 ## Turns a freshly collapsed macro into a function: exec pins become the function's own entry and return
 ## execution, data pins become its inputs and outputs, and the node that replaced the selection calls it.
 func _macro_to_function(mg: Dictionary, m_in: Dictionary, m_out: Dictionary, call: Dictionary) -> void:
@@ -1095,11 +1187,12 @@ func expand_macro(nid: int) -> void:
 	var call := Model.find_node(graph, nid)
 	if call.is_empty() or call.kind != "macro":
 		return
-	var mg := R.macro_graph(bp, call.p)
+	var mg := Compiler.whole_ends(R.macro_graph(bp, call.p), bp)
 	if mg.is_empty():
 		return
 	var new_ids := []
 	var apply := func():
+		new_ids.append_array(Compiler.whole_pins(graph, call, bp))
 		var remap := {}
 		var in_id := -1
 		var out_id := -1
@@ -1191,25 +1284,65 @@ func toggle_split(nid: int, pin_id: String) -> void:
 		if n.is_empty():
 			return
 		var split: Dictionary = n.get("split", {})
+		var pin := {}
+		for rp in R.describe_raw(n, bp, graph).ins:
+			if rp.id == pin_id and R.SPLIT.has(String(rp.type)):
+				pin = rp
 		if split.has(pin_id):
 			split.erase(pin_id)
+			var whole := _whole_value(n, pin) if not pin.is_empty() else ""
 			for k in n.d.keys():
 				if String(k).begins_with(pin_id + "~"):
 					n.d.erase(k)
+			if whole != "" and whole != String(pin.get("def", "")):
+				n.d[pin_id] = whole
 		else:
 			split[pin_id] = true
-			# Carry an existing inline default over to the member pins.
-			var cur: Variant = T.parse_literal(String(n.d.get(pin_id, "")), null)
-			for rp in R.describe_raw(n, bp, graph).ins:
-				if rp.id == pin_id and cur != null and R.SPLIT.has(String(rp.type)):
-					var members: Array = R.SPLIT[String(rp.type)][0]
-					for i in members.size():
-						n.d["%s~%s" % [pin_id, members[i]]] = T.to_literal(cur[i])
+			# Carry the value on the pin over to the member pins.
+			var lit := String(n.d.get(pin_id, pin.get("def", "")))
+			if not pin.is_empty() and lit != "":
+				for m in R.SPLIT[String(pin.type)][0]:
+					n.d["%s~%s" % [pin_id, m]] = _member_of(lit, m, String(pin.type))
 			n.d.erase(pin_id)
 		if split.is_empty():
 			n.erase("split")
 		else:
 			n["split"] = split)
+
+
+## One member of the vector or color a pin's code stands for, as code.
+static func _member_of(lit: String, member: String, type := "") -> String:
+	var value: Variant = T.parse_literal(lit, null)
+	if value == null:
+		return "(%s).%s" % [lit, member]   # a constant of the script, or a sum
+	if typeof(value) in [TYPE_INT, TYPE_FLOAT] and type != "Quaternion":
+		return T.to_literal(int(value) if type.ends_with("i") else float(value))   # `v * 3`: the same for each
+	if type != "" and not (type_string(typeof(value)) == type or (type.begins_with("Vector") and type_string(typeof(value)).trim_suffix("i") == type.trim_suffix("i"))):
+		return "1.0" if member in ["a", "w"] and type in ["Color", "Quaternion"] else ("0" if type.ends_with("i") else "0.0")
+	if type != "":
+		value = type_convert(value, T.BUILTIN[type])
+	return T.to_literal(value[member])
+
+
+## The one value the parts of a split pin make, as code, or "" when nothing is set on any of them.
+static func _whole_value(n: Dictionary, pin: Dictionary) -> String:
+	var type := String(pin.type)
+	var parts := PackedStringArray()
+	var given := false
+	var of := []   # `(START).x` and `(START).y` are START
+	for m in R.SPLIT[type][0]:
+		var key := "%s~%s" % [pin.id, m]
+		given = given or n.d.has(key)
+		parts.append(String(n.d.get(key, "1" if (m in ["a", "w"] and type in ["Color", "Quaternion"]) else "0")))
+		var tail := ")." + String(m)
+		of.append(parts[-1].trim_prefix("(").trim_suffix(tail) if parts[-1].begins_with("(") and parts[-1].ends_with(tail) else "")
+	if not given:
+		return ""
+	if String(of[0]) != "" and of.all(func(o): return o == of[0]):
+		return String(of[0])
+	var code := "%s(%s)" % [type, ", ".join(parts)]
+	var value: Variant = T.parse_literal(code, null)
+	return T.to_literal(value) if value != null else code
 
 
 func add_pin_requested(nid: int, delta := 1) -> void:
@@ -1226,6 +1359,9 @@ func add_pin_requested(nid: int, delta := 1) -> void:
 			elif not cases.is_empty():
 				cases.pop_back()
 			n.p["cases"] = cases
+		elif n.p.get("none", false):   # print() with nothing in it (see the registry): its first pin
+			if delta > 0:
+				n.p.erase("none")
 		else:
 			n.p["n"] = maxi(int(n.p.get("n", 1)) + delta, 2 if n.kind in ["math", "multigate"] else (0 if n.kind != "sequence" else 1)))
 

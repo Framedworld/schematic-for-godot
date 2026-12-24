@@ -7,6 +7,7 @@ const ProjectFiles := preload("res://addons/schematic/core/sc_project_files.gd")
 const Model := preload("res://addons/schematic/core/sc_model.gd")
 const R := preload("res://addons/schematic/core/sc_registry.gd")
 const Compiler := preload("res://addons/schematic/core/sc_compiler.gd")
+const Rename := preload("res://addons/schematic/core/sc_rename.gd")
 const Kits := preload("res://addons/schematic/core/sc_kits.gd")
 const W := preload("res://addons/schematic/editor/sc_widgets.gd")
 const GraphView := preload("res://addons/schematic/editor/sc_graph_view.gd")
@@ -131,7 +132,7 @@ func build_ui() -> void:
 	bar.add_theme_constant_override("separation", W.si(2))
 	strip.add_child(bar)
 	_toolbar = bar
-	bar.add_child(_tool("", "Save", "Save this schematic (compiles it first). Ctrl+S", func(): compile_doc(doc, true)))
+	bar.add_child(_tool("", "Save", "Save this schematic (compiles it first). Ctrl+S", compile_now))
 	bar.add_child(_tool("", "ShowInFileSystem", "Browse: show this schematic in the FileSystem dock", func():
 		if not doc.is_empty():
 			EditorInterface.get_file_system_dock().navigate_to_path(doc.path)))
@@ -150,10 +151,11 @@ func build_ui() -> void:
 	_file_menu.about_to_popup.connect(func(): _file_menu.get_popup().set_item_disabled(FILE_REIMPORT, not can_reimport(doc)))
 	bar.add_child(_file_menu)
 	bar.add_child(_tool_sep())
-	_compile_btn = _tool("Compile", "StatusSuccess", "Compile this schematic to GDScript and save it (F7)", func(): compile_doc(doc, true))
+	_compile_btn = _tool("Compile", "StatusSuccess", "Compile this schematic to GDScript and save it (F7)", compile_now)
 	bar.add_child(_compile_btn)
 	bar.add_child(_tool_menu("", ["Compile All Open Schematics", "Show Generated Code"], func(i: int):
 		if i == 0:
+			commit_typing()
 			for d in docs:
 				compile_doc(d, true)
 		else:
@@ -553,11 +555,28 @@ func open_schematic(path: String) -> bool:
 	return true
 
 
+## Every step in Godot's undo list holds the whole graph before and after it. After the file was read again those graphs
+## are not what the document shows any more, and going back to one would take away what the file brought: each step
+## carries the number of the load it was made after, and does nothing once the document has another.
+static var _loads := 0
+
+static func _next_load() -> int:
+	_loads += 1
+	return _loads
+
+
+func _stale_step(d: Dictionary, loaded: int) -> bool:
+	if int(d.get("loaded", 0)) == loaded:
+		return false
+	toast("Nothing was changed: that step belongs to %s as it was before it was loaded again." % String(d.path).get_file())
+	return true
+
+
 ## Fills a document from its file's text (opening it, or Reload From Disk), and remembers what was read.
 func _load_into(d: Dictionary, bp: Dictionary, text: String) -> void:
 	var cut := Model.graph_block_at(text)
 	d.merge({"bp": bp, "graph_id": int(bp.graphs[0].id) if not bp.graphs.is_empty() else 0, "dirty": false,
-		"errors": [], "code": text.substr(0, cut) if cut > 0 else "", "line_map": {}, "node_lines": {}}, true)
+		"errors": [], "code": text.substr(0, cut) if cut > 0 else "", "line_map": {}, "node_lines": {}, "loaded": _next_load()}, true)
 	_check(d)
 	var on_disk := _file_maps(bp, String(d.code))
 	d["saved_lines"] = on_disk.lines
@@ -811,35 +830,43 @@ func _new_schematic_file(parent: String, attach: Node, starter := "") -> void:
 	elif attach and attach.scene_file_path != "":
 		dir = attach.scene_file_path.get_base_dir()
 	fd.current_path = dir.path_join(T.ident(base) + ".gd")
-	fd.file_selected.connect(func(path: String):
-		var cn := T.ident(path.get_file().get_basename())
-		if T.class_known(cn) or not cn.is_valid_identifier():
-			cn = ""
-		var bp := Model.new_schematic(parent, cn) if starter == "" else Starters.build(starter, cn)
-		bp.parent = parent   # an attached node may be a subclass of the starter's parent
-		var d := {"path": path, "bp": bp, "graph_id": int(bp.graphs[0].id), "dirty": true, "errors": [], "code": "", "line_map": {}, "node_lines": {}}
-		docs.append(d)
-		doc = d
-		compile_doc(d, true)
-		if starter in ["parley_action", "parley_fact"]:
-			var stored := Kits.parley_register(path, starter.trim_prefix("parley_"))
-			if stored != "":
-				toast("%s: %s." % [path.get_file(), stored])
-		if starter == "flow_node":
-			var did := Kits.flow_setup(path.get_base_dir())
-			if not did.is_empty():
-				toast(Kits.flow_text("FlowNodes bridge set up: %s. Restart the project's editor if the node is not in the flow graph menu yet.") % ", ".join(did))
-		if attach and is_instance_valid(attach):
-			attach.set_script(load(path))
-			EditorInterface.mark_scene_as_unsaved()
-		_sel = {"kind": "class"}
-		_refresh_all()
-		_show_screen())
+	fd.file_selected.connect(func(path: String): create_schematic(path, parent, attach, starter))
 	fd.visibility_changed.connect(func():
 		if not fd.visible:
 			fd.queue_free())
 	_dialog_host().add_child(fd)
 	fd.popup_file_dialog()
+
+
+## Makes a new schematic, saves it as `path` (over the file there, if there is one) and opens it.
+func create_schematic(path: String, parent: String, attach: Node = null, starter := "") -> void:
+	var cn := T.ident(path.get_file().get_basename())
+	if T.class_known(cn) or not cn.is_valid_unicode_identifier():
+		cn = ""
+	var bp := Model.new_schematic(parent, cn) if starter == "" else Starters.build(starter, cn)
+	bp.parent = parent   # an attached node may be a subclass of the starter's parent
+	var d := {"path": path, "bp": bp, "graph_id": int(bp.graphs[0].id), "dirty": true, "errors": [], "code": "", "line_map": {}, "node_lines": {}, "loaded": _next_load()}
+	var open_at := docs.find_custom(func(o): return String(o.path) == path)
+	if open_at == -1:
+		docs.append(d)
+	else:
+		docs[open_at] = d   # it is written over a file that is open: the new one takes that document's place
+	doc = d
+	compile_doc(d, true)
+	if starter in ["parley_action", "parley_fact"]:
+		var stored := Kits.parley_register(path, starter.trim_prefix("parley_"))
+		if stored != "":
+			toast("%s: %s." % [path.get_file(), stored])
+	if starter == "flow_node":
+		var did := Kits.flow_setup(path.get_base_dir())
+		if not did.is_empty():
+			toast(Kits.flow_text("FlowNodes bridge set up: %s. Restart the project's editor if the node is not in the flow graph menu yet.") % ", ".join(did))
+	if attach and is_instance_valid(attach):
+		attach.set_script(load(path))
+		EditorInterface.mark_scene_as_unsaved()
+	_sel = {"kind": "class"}
+	_refresh_all()
+	_show_screen()
 
 
 # ---------------------------------------------------------------- editing / undo
@@ -855,8 +882,8 @@ func mutate(action: String, fn: Callable, rebuild := true) -> void:
 	var ur := plugin.get_undo_redo() if plugin else null
 	if ur:
 		ur.create_action("Schematic: " + action, UndoRedo.MERGE_DISABLE, self)
-		ur.add_do_method(self, "_restore", doc.path, after)
-		ur.add_undo_method(self, "_restore", doc.path, before)
+		ur.add_do_method(self, "_restore", doc.path, after, int(doc.get("loaded", 0)))
+		ur.add_undo_method(self, "_restore", doc.path, before, int(doc.get("loaded", 0)))
 		ur.commit_action(false)
 	_check(doc)
 	if rebuild:
@@ -867,9 +894,9 @@ func mutate(action: String, fn: Callable, rebuild := true) -> void:
 	_update_code()
 
 
-func _restore(path: String, snapshot: Dictionary) -> void:
+func _restore(path: String, snapshot: Dictionary, loaded: int) -> void:
 	var d := _find_doc(path)
-	if d.is_empty():
+	if d.is_empty() or _stale_step(d, loaded):
 		return
 	d.bp = snapshot.duplicate(true)
 	d.dirty = true
@@ -1012,7 +1039,25 @@ func _write_schematic(path: String, src: String) -> bool:
 	return true
 
 
+## Compile and save the schematic in front, with what is still being typed in it.
+func compile_now() -> void:
+	commit_typing()
+	compile_doc(doc, true)
+
+
+## A field stores its text when it loses the keyboard focus, which neither a key such as F7 nor a toolbar button takes
+## from it: this makes it do so now, and gives the focus back where the field is still there.
+func commit_typing() -> void:
+	var at := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if at == null or not is_ancestor_of(at) or not (at is LineEdit or at is TextEdit):
+		return
+	at.release_focus()
+	if is_instance_valid(at) and at.is_inside_tree() and not at.is_queued_for_deletion() and at.is_visible_in_tree():
+		at.grab_focus()
+
+
 func save_all() -> void:
+	commit_typing()
 	var skipped := []
 	for d in docs:
 		if d.dirty:
@@ -1593,11 +1638,11 @@ func reimport_apply(d: Dictionary, text: String) -> bool:
 	var ur := plugin.get_undo_redo() if plugin else null
 	if ur:
 		ur.create_action("Schematic: Re-import Code", UndoRedo.MERGE_DISABLE, self)
-		ur.add_do_method(self, "_reimport_restore", d.path, after_bp, after_state, before_state, gid)
-		ur.add_undo_method(self, "_reimport_restore", d.path, before_bp, before_state, after_state, gid)
+		ur.add_do_method(self, "_reimport_restore", d.path, after_bp, after_state, before_state, gid, int(d.get("loaded", 0)))
+		ur.add_undo_method(self, "_reimport_restore", d.path, before_bp, before_state, after_state, gid, int(d.get("loaded", 0)))
 		ur.commit_action()
 	else:
-		_reimport_restore(d.path, after_bp, after_state, before_state, gid)
+		_reimport_restore(d.path, after_bp, after_state, before_state, gid, int(d.get("loaded", 0)))
 	var did := PackedStringArray()
 	for x in rep.functions:
 		if String(x.action) != "kept":
@@ -1625,9 +1670,9 @@ func _disk_state(d: Dictionary) -> Dictionary:
 
 ## The do and undo of Re-import Code: puts `bp` in and, unless the file was written since (the record of the disk is not
 ## `other`, the one the step started from), the record of what is on disk that goes with it.
-func _reimport_restore(path: String, bp: Dictionary, state: Dictionary, other: Dictionary, gid: int) -> void:
+func _reimport_restore(path: String, bp: Dictionary, state: Dictionary, other: Dictionary, gid: int, loaded: int) -> void:
 	var d := _find_doc(path)
-	if d.is_empty():
+	if d.is_empty() or _stale_step(d, loaded):
 		return
 	d.bp = bp.duplicate(true)
 	d.dirty = true
@@ -3261,6 +3306,9 @@ func _delete_member(m: Dictionary) -> void:
 		"graph":
 			if not m.get("fn", false):
 				return
+			if doc.bp.graphs.size() <= 1:
+				toast("%s is the only %s here, and there has to be one. Add another before you delete it." % [m.name, "macro" if m.get("macro", false) else "function"])
+				return
 			mutate("Delete Function", func():
 				doc.bp.graphs = doc.bp.graphs.filter(func(g): return int(g.id) != int(m.id))
 				if int(doc.graph_id) == int(m.id):
@@ -3935,11 +3983,7 @@ func _fill_details() -> void:
 					toast("'%s' is already used in this schematic" % nn)
 				else:
 					var old := String(be.name)
-					mutate("Rename Enumeration", func():
-						be["name"] = nn
-						for v in bp.variables:
-							if String(v.get("enum", "")) == old:
-								v["enum"] = nn)
+					mutate("Rename Enumeration", func(): Rename.enumeration(bp, old, nn))
 					_sel["name"] = nn
 				_refresh_members()
 				_refresh_details()))
@@ -3948,7 +3992,11 @@ func _fill_details() -> void:
 				var idx: int = i
 				var row := HBoxContainer.new()
 				var le := _line(String(be.values[i]), func(t: String):
-					mutate("Rename Enum Value", func(): be.values[idx] = T.ident(t.strip_edges()))
+					var nn := T.ident(t.strip_edges())
+					if nn == "_" or be.values.has(nn):
+						toast("%s needs another name for this value: '%s' is not free." % [be.name, nn])
+					else:
+						mutate("Rename Enum Value", func(): Rename.enum_value(bp, String(be.name), idx, nn))
 					_refresh_details())
 				le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				row.add_child(le)
@@ -4357,37 +4405,7 @@ func _rename_member(kind: String, old: String, new_text: String) -> void:
 		toast("'%s' is already used in this schematic" % nn)
 		_refresh_details()
 		return
-	var apply := func():
-		var bp: Dictionary = doc.bp
-		match kind:
-			"var":
-				Model.find_var(bp, old)["name"] = nn
-			"dispatcher":
-				Model.find_dispatcher(bp, old)["name"] = nn
-			"fn", "macro":
-				Model.graph_named(bp, old)["name"] = nn
-			"event":
-				Model.find_custom_event(bp, old).p["name"] = nn
-			"local":
-				for l in cur_graph().locals:
-					if l.name == old:
-						l.name = nn
-		for g in bp.graphs:
-			if kind == "local" and int(g.id) != int(doc.graph_id):
-				continue
-			for n in g.nodes:
-				match kind:
-					"var":
-						if n.kind in ["var_get", "var_set"] and n.p.name == old: n.p.name = nn
-					"local":
-						if n.kind in ["local_get", "local_set"] and n.p.name == old: n.p.name = nn
-					"dispatcher":
-						if n.kind == "emit" and n.p.name == old: n.p.name = nn
-					"fn", "event":
-						if n.kind in ["call_self", "event_ref"] and n.p.fn == old: n.p.fn = nn
-					"macro":
-						if n.kind == "macro" and n.p.name == old: n.p.name = nn
-	mutate("Rename " + old, apply)
+	mutate("Rename " + old, func(): Rename.member(doc.bp, kind, old, nn, int(doc.graph_id)))
 	if _sel.has("name"):
 		_sel["name"] = nn
 	_refresh_members()

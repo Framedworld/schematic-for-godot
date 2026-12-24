@@ -186,7 +186,7 @@ static func same_code(a: String, b: String) -> bool:
 	if la.size() != lb.size():
 		return false
 	# Strings and comments are whole tokens, so their contents must match byte for byte.
-	var rx := RegEx.create_from_string("\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|#.*|[A-Za-z_][A-Za-z0-9_]*")
+	var rx := RegEx.create_from_string("\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|#.*|" + T.NAME_RE)
 	var decl := RegEx.create_from_string("^\\t+for ((?:i|key|item)_[0-9]+)(?:: [^ ]+)? in ")
 	var scope := []
 	var in_a := T.lines_in_string(a)

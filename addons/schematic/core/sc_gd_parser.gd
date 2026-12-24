@@ -35,6 +35,8 @@ var _li := 0
 var _t: Array = []       # tokens of the line being parsed
 var _p := 0
 var _saw_raw := false
+var _unread := false     # the expression read last holds something this parser does not know: what it made of it is not the script's
+var _cut := false        # the body read last stands on its header's line and was not read to its end (see _body)
 var _lambdas: Dictionary = {}   # placeholder name -> the lambda lifted out of a statement's text
 var _open_quote := ""           # the quote the text last given to _open() ends inside, "" when it ends outside any string
 var _open_backslash := false    # the text last given to _open() ends with a line-continuation backslash (outside comments)
@@ -335,23 +337,37 @@ func _scan(text: String, toks: Array, depth: int) -> int:
 			continue
 		# $Node/Path, $"Quoted/Path", %UniqueName: `%` starts a path wherever no value ends before it (the engine's
 		# own rule), after an operator, a bracket, a comma or a keyword such as await, elif, while or match
-		if c == "$" or (c == "%" and i + 1 < n and _is_id_start(text[i + 1]) and (toks.is_empty() or not _ends_value(toks[-1]))):
+		# (either may be quoted: %"Unique Name", and $%"Unique Name" is the same)
+		if c == "$" or (c == "%" and i + 1 < n and (_is_id_start(text[i + 1]) or text[i + 1] in ["\"", "'"]) and (toks.is_empty() or not _ends_value(toks[-1]))):
 			var j := i + 1
-			var path := ""
-			if j < n and text[j] == "\"":
-				var e := text.find("\"", j + 1)
-				path = text.substr(j + 1, e - j - 1)
-				j = e + 1
-			else:
-				while j < n:
-					if _is_id_char(text[j]) or text[j] == "/" or text[j] == "%":
-						j += 1
-					elif text[j] == "." and j + 1 < n and text[j + 1] == ".":
-						j += 2   # $../Sibling
-					else:
-						break
-				path = text.substr(i + 1, j - i - 1)
-			toks.append({"t": "node", "v": ("%" if c == "%" else "") + path})
+			var path := "%" if c == "%" else ""
+			while j < n:
+				if text[j] == "%" and j + 1 < n and text[j + 1] in ["\"", "'"]:
+					path += "%"
+					j += 1
+				if text[j] in ["\"", "'"]:
+					var e := text.find(text[j], j + 1)
+					if e == -1:
+						e = n
+					path += text.substr(j + 1, e - j - 1)
+					j = mini(e + 1, n)
+				else:
+					var from := j
+					while j < n:
+						if _is_id_char(text[j]) or text[j] == "/" or (text[j] == "%" and not (j + 1 < n and text[j + 1] in ["\"", "'"])):
+							j += 1
+						elif text[j] == "." and j + 1 < n and text[j + 1] == ".":
+							j += 2   # $../Sibling
+						else:
+							break
+					path += text.substr(from, j - from)
+				# (each part of a path can have quotes of its own: $"A b"/c, $A/%"B c")
+				if j < n and text[j] == "/":
+					path += "/"
+					j += 1
+				elif not (path.ends_with("/") and j < n and (text[j] in ["\"", "'"] or text[j] == "%")):
+					break
+			toks.append({"t": "node", "v": path})
 			i = j
 			continue
 		if c == "@":
@@ -607,6 +623,7 @@ func parse(source: String) -> Dictionary:
 			_li += 1
 		elif tok.t == "kw" and (tok.v == "var" or tok.v == "const"):
 			var start_li := _li
+			_unread = false
 			var v := _var_decl()
 			v["export"] = pending.export
 			v["onready"] = pending.onready
@@ -615,7 +632,7 @@ func parse(source: String) -> Dictionary:
 			v["line"] = ln.line
 			v["plain"] = bool(pending.plain) and not is_static and not bool(v.const)
 			var has_block := _li + 1 < _lines.size() and int(_lines[_li + 1].indent) > int(ln.indent)
-			if not _at_end() or has_block:
+			if not _at_end() or has_block or _unread:
 				# a property with set / get, or a value ending in a multi-line lambda: the block below belongs to it
 				v.plain = false
 				v["setget"] = true
@@ -1023,10 +1040,12 @@ func _func_decl(ln: Dictionary) -> Dictionary:
 		_li += 1
 		return f
 	var body_from := _li + 1
-	var inline := not _at_end()
+	var inline := _source(_p, _t.size())   # (as written: a body on the header's line)
 	f.body = _body(int(ln.indent))
-	if inline:
-		f["body_text"] = String(ln.src).substr(String(ln.src).find(":", String(ln.src).rfind(")")) + 1).strip_edges()
+	if inline != "":
+		f["body_text"] = inline
+		if _cut:
+			f.body = [{"k": "raw", "src": inline, "text": inline, "line": ln.line, "why": "syntax"}]
 	elif body_from < _li:
 		f["body_text"] = _text(body_from, _li, -1, true)   # (with every comment in it: a body kept whole keeps them)
 	else:
@@ -1034,8 +1053,25 @@ func _func_decl(ln: Dictionary) -> Dictionary:
 	return f
 
 
-## The statements after a header's colon: the rest of the line, or the indented block below.
+## The colon of a header (`if x:`) and the statements after it. When the header was not read to its colon, its body
+## is passed over and _cut is set.
+func _header_body(indent: int) -> Array:
+	var read := not _unread and _is(":")
+	if read:
+		_p += 1
+		return _body(indent)
+	_li += 1
+	while _li < _lines.size() and int(_lines[_li].indent) > indent:
+		_li += 1
+	_cut = true
+	return []
+
+
+## The statements after a header's colon: the rest of the line, or the indented block below. _cut is set when a rest
+## of the line holds something this parser can't read: its code can't be told from the header's any more (a
+## statement kept as code is kept with its whole line), so the caller keeps the whole statement as code.
 func _body(indent: int) -> Array:
+	_cut = false
 	if not _at_end() and _peek().t == "kw" and _peek().v == "if":
 		# `pattern: if condition: statement` on one line (a match arm may be written so), or `else: if condition:`
 		# with its block underneath, which the lines that follow at this depth (elif, else) then belong to
@@ -1043,31 +1079,31 @@ func _body(indent: int) -> Array:
 		var start := _li
 		_p += 1
 		var st := {"k": "if", "branches": [], "else": [], "line": ln.line}
+		var text := _source(_p - 1, _t.size())
+		_unread = false
 		var cond: Variant = _expr()
-		_take(":")
-		st.branches.append([cond, _body(indent)])
+		st.branches.append([cond, _header_body(indent)])
+		var cut := _cut
 		while _li < _lines.size() and int(_lines[_li].indent) == indent:
 			_t = _lines[_li].toks
 			_p = 0
+			_unread = false
 			if _take("elif"):
 				var c2: Variant = _expr()
-				_take(":")
-				st.branches.append([c2, _body(indent)])
+				st.branches.append([c2, _header_body(indent)])
+				cut = cut or _cut
 			elif _take("else"):
-				_take(":")
-				st["else"] = _body(indent)
+				st["else"] = _header_body(indent)
+				cut = cut or _cut
 				break
 			else:
 				break
-		var first_line := String(ln.src)
-		var text := first_line.substr(maxi(first_line.find("if "), 0))
 		if _li > start + 1:
 			text += "\n" + _text(start + 1, _li, int(_lines[start].level))
 		st["src"] = text.get_slice("\n", 0)
 		st["text"] = text
-		if cond == null or st.branches[0][1].is_empty():
-			return [{"k": "raw", "src": String(st.src), "text": text, "line": ln.line, "why": "syntax"}]
-		return [st]
+		_cut = cut or cond == null or st.branches[0][1].is_empty()
+		return [{"k": "raw", "src": String(st.src), "text": text, "line": ln.line, "why": "syntax"}] if _cut else [st]
 	if not _at_end():
 		var out := []
 		while not _at_end():
@@ -1076,12 +1112,15 @@ func _body(indent: int) -> Array:
 				out.append(st)
 			if not _take(";"):
 				break
+		_cut = not _at_end() or out.any(func(st): return String(st.k) == "raw")
 		_li += 1
 		return out
 	_li += 1
 	if _li >= _lines.size() or int(_lines[_li].indent) <= indent:
 		return []
-	return _block(int(_lines[_li].indent))
+	var block := _block(int(_lines[_li].indent))
+	_cut = false   # (what a statement in it could not read, that statement keeps)
+	return block
 
 
 func _block(indent: int) -> Array:
@@ -1132,20 +1171,20 @@ func _block(indent: int) -> Array:
 			if _take(":"):
 				st["var_type"] = _type()   # for item: Type in ...
 			_take("in")
+			_unread = false
 			st.iter = _expr()
-			_take(":")
 			var start := _li
-			st.body = _body(indent)
+			st.body = _header_body(indent)
 			st["text"] = _text(start, _li)
-			out.append(st)
+			out.append(st if not _cut else _kept(st))
 		elif tok.t == "kw" and tok.v == "while":
 			_p += 1
+			_unread = false
 			var st := {"k": "while", "cond": _expr(), "body": [], "src": ln.src, "line": ln.line}
-			_take(":")
 			var start := _li
-			st.body = _body(indent)
+			st.body = _header_body(indent)
 			st["text"] = _text(start, _li)
-			out.append(st)
+			out.append(st if not _cut else _kept(st))
 		elif tok.t == "kw" and tok.v == "match":
 			out.append(_match_stmt(ln))
 		else:
@@ -1169,12 +1208,17 @@ func _block(indent: int) -> Array:
 					out[first]["line_src"] = ln.src
 				else:
 					out[first]["src"] = ln.src   # exactly as written
-			if not _at_end():
-				# something this parser does not know: keep the whole line as code
-				out.pop_back()
+			if not _at_end() or out.slice(first).any(func(st): return String(st.k) == "raw"):
+				# something this parser does not know: keep the whole line as code, in place of what was read of it
+				out.resize(first)
 				out.append({"k": "raw", "src": ln.src, "text": ln.src, "line": ln.line, "why": "syntax"})
 			_li += 1
 	return out
+
+
+## A statement with a body, as code.
+func _kept(st: Dictionary) -> Dictionary:
+	return {"k": "raw", "src": String(st.src), "text": String(st.text), "line": st.line, "why": "syntax"}
 
 
 ## A lambda on one line: `func(a, b) -> T: statement`. Returns null when it is anything else.
@@ -1406,8 +1450,9 @@ func _match_stmt(ln: Dictionary) -> Dictionary:
 	var indent := int(ln.indent)
 	var start := _li
 	_p += 1
+	_unread = false
 	var subject: Variant = _expr()
-	var ok := subject != null and _take(":") and _at_end()
+	var ok := subject != null and not _unread and _take(":") and _at_end()
 	_li += 1
 	var arms := []
 	if _li < _lines.size() and int(_lines[_li].indent) > indent:
@@ -1437,6 +1482,7 @@ func _match_stmt(ln: Dictionary) -> Dictionary:
 				continue
 			_p = colon + 1
 			arms.append({"pattern": pattern, "body": _body(arm_indent), "plain": plain, "line": al.line})
+			ok = ok and not _cut
 	else:
 		ok = false
 	var text := _text(start, _li)
@@ -1529,9 +1575,10 @@ func _if_stmt(ln: Dictionary) -> Dictionary:
 	var start := _li
 	var st := {"k": "if", "branches": [], "else": [], "src": ln.src, "line": ln.line}
 	_p += 1
+	_unread = false
 	var cond: Variant = _expr()
-	_take(":")
-	st.branches.append([cond, _body(indent)])
+	st.branches.append([cond, _header_body(indent)])
+	var cut := _cut
 	# the lines of its `elif`s and its `else:` (line -> the branch's place in `branches`, or "else"): the comment at
 	# the end of one is kept for that line (arm_tails, same keys; see _attach_comments)
 	var arm_lines := {}
@@ -1539,25 +1586,39 @@ func _if_stmt(ln: Dictionary) -> Dictionary:
 		_t = _lines[_li].toks
 		_p = 0
 		var arm_line := int(_lines[_li].line)
+		_unread = false
 		if _take("elif"):
 			var c2: Variant = _expr()
-			_take(":")
 			arm_lines[arm_line] = st.branches.size()
-			st.branches.append([c2, _body(indent)])
+			st.branches.append([c2, _header_body(indent)])
+			cut = cut or _cut
 		elif _take("else"):
-			_take(":")
 			arm_lines[arm_line] = "else"
-			st["else"] = _body(indent)
+			st["else"] = _header_body(indent)
+			cut = cut or _cut
 			break
 		else:
 			break
 	if not arm_lines.is_empty():
 		st["arm_lines"] = arm_lines
 	st["text"] = _text(start, _li)
+	return _kept(st) if cut else st
+
+
+## One statement without a block. When part of it can't be read it is raw: with its whole line, as the line's
+## statements can't be told apart then.
+func _simple_stmt(ln: Dictionary) -> Variant:
+	var outside := _unread
+	_unread = false
+	var st: Variant = _read_simple(ln)
+	if _unread and st != null and String(st.k) != "raw":
+		_p = _t.size()
+		st = {"k": "raw", "src": ln.src, "text": ln.src, "line": ln.line, "why": "syntax"}
+	_unread = outside
 	return st
 
 
-func _simple_stmt(ln: Dictionary) -> Variant:
+func _read_simple(ln: Dictionary) -> Variant:
 	var tok := _peek()
 	if tok.t == "kw":
 		match String(tok.v):
@@ -1645,7 +1706,7 @@ func _climb(least: int) -> Variant:
 				a = {"k": "as", "a": a, "t": _type()}
 			"if":
 				var c: Variant = _climb(PREC_TERNARY)
-				_take("else")
+				_need("else")
 				a = {"k": "tern", "c": c, "a": a, "b": _climb(PREC_TERNARY)}
 			"is":
 				var negated := _take("not")
@@ -1688,7 +1749,7 @@ func _postfix() -> Variant:
 		elif _is("["):
 			_p += 1
 			var i: Variant = _expr()
-			_take("]")
+			_need("]")
 			a = {"k": "index", "obj": a, "i": i}
 		else:
 			break
@@ -1701,8 +1762,14 @@ func _list(close: String) -> Array:
 		out.append(_expr())
 		if not _take(","):
 			break
-	_take(close)
+	_need(close)
 	return out
+
+
+## Takes what has to come here; without it, the expression is not one this parser knows.
+func _need(v: String) -> void:
+	if not _take(v):
+		_unread = true
 
 
 func _atom() -> Variant:
@@ -1754,16 +1821,18 @@ func _atom() -> Variant:
 					var stop := _p
 					var text := _source(from - 1, stop)
 					_p = from
+					var known := _unread
 					var lam := _inline_lambda(text)
 					if lam != null and _p == stop:
 						return lam
+					_unread = known   # (the lambda is kept as text)
 					_p = stop
 					return {"k": "raw", "src": text}
 		"op":
 			match String(tok.v):
 				"(":
 					var e: Variant = _expr()
-					_take(")")
+					_need(")")
 					return {"k": "paren", "a": e} if e != null else null
 				"[":
 					return {"k": "array", "items": _list("]")}
@@ -1773,16 +1842,19 @@ func _atom() -> Variant:
 						var key: Variant = _expr()
 						if _take("="):
 							# {name = value}: the key is the name as a string
-							if key is Dictionary and key.k == "name":
-								key = {"k": "str", "v": "\"%s\"" % String(key.v)}
+							if key is Dictionary and key.k == "str" and String(key.v).left(1) in ["\"", "'"]:
+								key = {"k": "str", "v": "&" + String(key.v)}
+							elif key is Dictionary and key.k == "name":
+								key = {"k": "str", "v": "&\"%s\"" % String(key.v)}   # `{name = 1}`: the key is a StringName
 						elif not _take(":"):
 							break
 						pairs.append([key, _expr()])
 						if not _take(","):
 							break
-					_take("}")
+					_need("}")
 					return {"k": "dict", "pairs": pairs}
 	_p -= 1
+	_unread = true
 	return null
 
 
@@ -1811,10 +1883,10 @@ static func unparse(e: Variant, least := 0) -> String:
 			text = String(e.v)
 		"node":
 			var path := String(e.path)
-			if path.begins_with("%"):
-				text = path
-			else:
-				text = "$" + (path if path.is_valid_identifier() or not path.contains(" ") else "\"%s\"" % path)
+			var sign := "%" if path.begins_with("%") else "$"
+			var bare := path.trim_prefix("%")
+			var plain := bare != "" and Array(bare.split("/")).all(func(part): return part == ".." or String(part).trim_prefix("%").is_valid_unicode_identifier())
+			text = sign + (bare if plain else "\"%s\"" % bare)
 		"paren":
 			text = "(%s)" % unparse(e.a)
 		"un":

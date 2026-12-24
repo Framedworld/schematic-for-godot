@@ -172,6 +172,11 @@ func convert(source: String, opts := {}) -> Dictionary:
 		_scan_targets(f.body)
 	_declare_functions(ast)
 	_declare_members(ast)
+	var signal_names := {}
+	for s in ast.signals:
+		signal_names[String(s.name)] = true
+	for f in ast.funcs:
+		_settle_names(f, signal_names)
 	for v in ast.vars:
 		if bool(v.const):
 			extra.append(_with_note(v, String(v.get("text_tail", v.text))))   # (carried as written: its comments in its text)
@@ -445,7 +450,7 @@ func _has_lambda(node: Variant) -> bool:
 
 
 func _scan_targets(body: Array) -> void:
-	var names := RegEx.create_from_string("[A-Za-z_][A-Za-z0-9_]*")
+	var names := RegEx.create_from_string(T.NAME_RE)
 	for st in body:
 		if String(st.k) in ["var", "assign", "expr", "return"] and _has_lambda(st):
 			# what a lambda assigns is not followed here: be careful with every name the statement mentions
@@ -455,6 +460,8 @@ func _scan_targets(body: Array) -> void:
 			"assign":
 				var t: Variant = st.target
 				while t != null and t.k in ["attr", "index"]:
+					if _own_member(t) != "":
+						_assigned[_own_member(t)] = true
 					t = t.obj
 				if t != null and t.k == "name":
 					_assigned[String(t.v)] = true
@@ -469,9 +476,167 @@ func _scan_targets(body: Array) -> void:
 					_scan_targets(arm.body)
 			"raw":
 				# carried-over code may assign anything: be careful with every name it mentions
-				var re := RegEx.create_from_string("[A-Za-z_][A-Za-z0-9_]*")
+				var re := RegEx.create_from_string(T.NAME_RE)
 				for m in re.search_all(String(st.get("text", st.src))):
 					_assigned[m.get_string()] = true
+
+
+## A graph's locals belong to its whole function, while in the script a local is there from its `var` line to the end
+## of its block, and the same name means the member, function or class of that name everywhere else. Here such a use
+## is written as what it is, `self.name`, which is always the member. Where that can't be said so simply (a class or
+## constant of the name, or the name in a lambda or in text carried over as code), the function is kept whole (`keep`).
+func _settle_names(f: Dictionary, signal_names: Dictionary) -> void:
+	f["named"] = true
+	var locals := {}   # name -> true when the function declares it with `var`, false for a loop's or a pattern's name
+	_own_names(f.body, locals)
+	for prm in f.params:
+		locals.erase(String(prm.name))   # there from the first line to the last
+	for nm in locals.keys():
+		if not _names_something(nm, signal_names):
+			locals.erase(nm)
+	if locals.is_empty():
+		return
+	var at := {"names": locals, "static": bool(f.get("static", false)), "signals": signal_names, "keep": "", "lambda": 0, "changed": 0}
+	_settle_block(f.body, {}, at)
+	if String(at.keep) != "":
+		f["keep"] = at.keep
+
+
+## Is this name, where no local of the function has it, a member, a function, a class or a constant?
+func _names_something(nm: String, signal_names: Dictionary) -> bool:
+	return _is_member(nm, signal_names) or _consts.has(nm) or _enum_names.has(nm) or CONSTANTS.has(nm) or T.class_known(nm) \
+		or R.api.types.has(nm) or Engine.has_singleton(nm) or R.autoloads().any(func(al): return String(al[0]) == nm)
+
+
+func _is_member(nm: String, signal_names: Dictionary) -> bool:
+	return _members.has(nm) or _alias.has(nm) or _funcs.has(nm) or signal_names.has(nm) or not R.find_property(_cls, nm).is_empty() \
+		or not R.find_signal(_cls, nm).is_empty() or not R.find_method(_cls, nm).is_empty()
+
+
+func _own_names(body: Array, out: Dictionary) -> void:
+	for st in body:
+		match String(st.k):
+			"var":
+				out[String(st.name)] = true
+			"for", "while":
+				if st.k == "for":
+					out[String(st["var"])] = bool(out.get(String(st["var"]), false))
+				_own_names(st.body, out)
+			"if":
+				for br in st.branches:
+					_own_names(br[1], out)
+				_own_names(st["else"], out)
+			"match":
+				for arm in st.arms:
+					for nm in _arm_names(arm):
+						out[nm] = bool(out.get(nm, false))
+					_own_names(arm.body, out)
+
+
+func _arm_names(arm: Dictionary) -> Array:
+	if bool(arm.plain):
+		return []
+	return RegEx.create_from_string("\\bvar\\s+(%s)" % T.NAME_RE).search_all(Parser.new()._blank_strings(String(arm.pattern))).map(func(m): return m.get_string(1))
+
+
+## One block: `here` holds the names declared so far, in it and around it.
+func _settle_block(body: Array, here: Dictionary, at: Dictionary) -> void:
+	here = here.duplicate()
+	for st in body:
+		var before := int(at.changed)
+		match String(st.k):
+			"var":
+				st.init = _settle(st.init, here, at)
+				here[String(st.name)] = true
+			"for":
+				st.iter = _settle(st.iter, here, at)
+				var inside := here.duplicate()
+				inside[String(st["var"])] = true
+				_settle_block(st.body, inside, at)
+			"while":
+				st.cond = _settle(st.cond, here, at)
+				_settle_block(st.body, here, at)
+			"if":
+				for br in st.branches:
+					br[0] = _settle(br[0], here, at)
+					_settle_block(br[1], here, at)
+				_settle_block(st["else"], here, at)
+			"match":
+				st.subject = _settle(st.subject, here, at)
+				for arm in st.arms:
+					var inside := here.duplicate()
+					for nm in _arm_names(arm):
+						inside[nm] = true
+					_settle_text(String(arm.pattern), inside, at)
+					_settle_block(arm.body, inside, at)
+			"raw":
+				_settle_text(String(st.get("text", st.src)), here, at)
+			_:
+				for key in ["target", "value", "e"]:
+					if st.get(key) is Dictionary:
+						st[key] = _settle(st[key], here, at)
+		if int(at.changed) != before:
+			st["settled"] = true   # its text says something else than its nodes: see _block
+
+
+func _settle_text(text: String, here: Dictionary, at: Dictionary) -> void:
+	for nm in at.names:
+		if bool(at.names[nm]) and not here.has(nm) and Compiler._replace_word(text, String(nm), "\u0001") != text:
+			at.keep = String(nm)
+
+
+## An expression with the names that mean a member here written `self.name`.
+func _settle(e: Variant, here: Dictionary, at: Dictionary) -> Variant:
+	if not e is Dictionary:
+		return e
+	match String(e.get("k", "")):
+		"name":
+			var nm := String(e.v)
+			if not at.names.has(nm) or here.has(nm):
+				return e
+			var plain := bool(at.static) or int(at.lambda) > 0 or not _is_member(nm, at.signals)
+			if bool(at.names[nm]):
+				at.changed += 1
+				if plain:
+					at.keep = nm
+			if plain:
+				return e   # (a loop's name is only in force inside the loop in a graph too: the bare name does)
+			return {"k": "attr", "obj": {"k": "self"}, "name": nm}
+		"lambda":
+			# (its text is what decides which names it captures: it has to say the same as its nodes)
+			var inside := here.duplicate()
+			at.lambda = int(at.lambda) + 1
+			for prm in e.params:
+				prm.default = _settle(prm.default, here, at)
+				inside[String(prm.name)] = true
+			_settle_block(e.body, inside, at)
+			at.lambda = int(at.lambda) - 1
+			return e
+		"raw":
+			_settle_text(String(e.get("v", e.get("src", ""))), here, at)
+			return e
+		"call":
+			if String(e.fn.get("k", "")) != "name":   # (a name that is called is a function's)
+				e.fn = _settle(e.fn, here, at)
+			for i in e.args.size():
+				e.args[i] = _settle(e.args[i], here, at)
+			return e
+	for key in e:
+		if e[key] is Dictionary:
+			e[key] = _settle(e[key], here, at)
+		elif e[key] is Array:
+			for i in e[key].size():
+				if e[key][i] is Array:   # the pairs of a dictionary
+					for j in e[key][i].size():
+						e[key][i][j] = _settle(e[key][i][j], here, at)
+				else:
+					e[key][i] = _settle(e[key][i], here, at)
+	return e
+
+
+## The member an expression names when it is written `self.name`, "" for any other expression.
+static func _own_member(e: Variant) -> String:
+	return String(e.name) if e is Dictionary and e.get("k", "") == "attr" and e.obj is Dictionary and e.obj.get("k", "") == "self" else ""
 
 
 func _is_get_node(e: Variant) -> bool:
@@ -545,8 +710,10 @@ func _scan_assignments(body: Array, seen: Dictionary, fixed: Dictionary) -> void
 					lt = _type(st.init)
 				_scope[String(st.name)] = {"k": "local", "t": lt if lt != "" else "any"}
 			"assign":
-				if st.target.k == "name" and _members.has(String(st.target.v)) and not fixed.has(String(st.target.v)) and not _scope.has(String(st.target.v)):
-					var nm := String(st.target.v)
+				var nm := _own_member(st.target)
+				if nm == "" and st.target.k == "name" and not _scope.has(String(st.target.v)):
+					nm = String(st.target.v)
+				if nm != "" and _members.has(nm) and not fixed.has(nm):
 					var vt := _type(st.value)
 					if st.op != "=":
 						vt = _op_type(String(seen.get(nm, _members[nm])), String(st.op).trim_suffix("="), vt)
@@ -861,7 +1028,7 @@ func _type(e: Variant) -> String:
 			return "Dictionary"
 		"name":
 			var nm := String(e.v)
-			if _scope.has(nm):
+			if _scope.has(nm) and not bool(e.get("own", false)):
 				return String(_scope[nm].t)
 			if _alias.has(nm):
 				return String(_alias[nm].cls)
@@ -881,6 +1048,8 @@ func _type(e: Variant) -> String:
 					return String(al[1])
 			return "any"
 		"attr":
+			if e.obj.k == "self":
+				return _type({"k": "name", "v": e.name, "own": true})
 			if e.obj.k == "name" and _enum_names.has(String(e.obj.v)) and not _scope.has(String(e.obj.v)):
 				return "any" if bool(_enum_names[String(e.obj.v)]) else "int"
 			if e.obj.k == "name" and _is_typeref(String(e.obj.v)):
@@ -1090,7 +1259,14 @@ func _body(f: Dictionary) -> void:
 	_clash = _clash_names(f.body)
 	_decls = {}
 	_count_decls(f.body, _decls)
-	if _clash.is_empty():
+	if not f.has("named"):
+		_settle_names(f, _signals)   # a lambda's body
+	if String(f.get("keep", "")) != "":
+		_clash = {}
+		_whole(f)
+		_mark_waits(first_node)
+		return
+	if _clash.is_empty() and not f.body.any(func(st): return st.has("settled")):
 		_declare_locals(f.body, String(f.name))
 		_block(f.body)
 		_mark_waits(first_node)
@@ -1159,7 +1335,7 @@ func _clash_names(body: Array) -> Dictionary:
 
 
 func _collect_names(body: Array, loops: Dictionary, locals: Dictionary) -> void:
-	var re := RegEx.create_from_string("(?m)^\\s*(for|var)\\s+([A-Za-z_][A-Za-z0-9_]*)")
+	var re := RegEx.create_from_string("(?m)^\\s*(for|var)\\s+(%s)" % T.NAME_RE)
 	for st in body:
 		match String(st.k):
 			"var":
@@ -1186,7 +1362,7 @@ func _collect_names(body: Array, loops: Dictionary, locals: Dictionary) -> void:
 
 ## How many times each local name is declared in a body (a local a graph declares once for the whole function).
 func _count_decls(body: Array, out: Dictionary) -> void:
-	var re := RegEx.create_from_string("(?m)^\\s*var\\s+([A-Za-z_][A-Za-z0-9_]*)")
+	var re := RegEx.create_from_string("(?m)^\\s*var\\s+(%s)" % T.NAME_RE)
 	for st in body:
 		match String(st.k):
 			"var":
@@ -1224,7 +1400,8 @@ func _whole(f: Dictionary) -> void:
 	for nm in _scope.keys():
 		if _scope[nm].k == "local":
 			_scope.erase(nm)
-	notes.append("%s is kept whole as code: a local variable and a loop variable share a name in it" % f.name)
+	notes.append(("%s is kept whole as code: " % f.name) + ("a local variable has the name of something else it uses (%s)" % f.keep \
+		if String(f.get("keep", "")) != "" else "a local variable shares its name with a loop variable or a member in it"))
 	_pending.clear()
 	var from: int = _g.nodes.size()
 	_code(text)
@@ -1436,6 +1613,8 @@ func _block(stmts: Array) -> void:
 			for clashing in _clash:
 				if Compiler._replace_word(text, String(clashing), "") != text:
 					_clash_abort = true
+			if bool(st.get("settled", false)):
+				_clash_abort = true   # (see _settle_names)
 			if st.k == "var":
 				text = String(st.get("line_src", "var %s = %s" % [st.name, st.init_src]))
 			_code(_devar(text))
@@ -1586,7 +1765,7 @@ func _own_lines(st: Dictionary) -> int:
 ## Local variables are declared once for the whole graph, so declarations inside carried-over code become
 ## plain assignments (GDScript does not allow the same local to be declared twice in a function).
 func _devar(text: String) -> String:
-	var re := RegEx.create_from_string("^(\\t*)var\\s+(\\w+)\\s*(:\\s*[\\w\\[\\], .]+?)?\\s*(:?=\\s*(.*))?$")
+	var re := RegEx.create_from_string("^(\\t*)var\\s+(NAME)\\s*(:\\s*[\\w\\x{80}-\\x{10FFFF}\\[\\], .]+?)?\\s*(:?=\\s*(.*))?$".replace("NAME", T.NAME_RE))
 	var out := PackedStringArray()
 	var inside := T.lines_in_string(text)
 	var lines := text.split("\n")
@@ -1613,6 +1792,15 @@ const BRACKETED := ["math", "op", "as_type", "cast", "get_node", "is_type", "sel
 func _mark_unbracketed(e: Variant, val: Dictionary) -> void:
 	if e is Dictionary and String(e.get("k", "")) != "paren" and val.has("n") and String(val.n.kind) in BRACKETED:
 		val.n.p["unbracketed"] = true
+
+
+## How the graph's local for this name is declared: ":=", "-" (no type) or its type.
+func _local_form(s: Dictionary) -> String:
+	if bool(s.get("infer", false)):
+		return ":="
+	if not String(s.get("written", "")) in ["", "-"]:
+		return String(s.written)
+	return T.hint(String(s.t)) if bool(s.get("typed", false)) else "-"
 
 
 func _ends_path(st: Dictionary) -> bool:
@@ -1647,6 +1835,11 @@ func _statement(st: Dictionary, last: bool) -> bool:
 			var n := _exec("local_set", {"name": String(s.name)})
 			if st.init == null:
 				n.p["bare"] = true   # declared without a value: written back that way where it can be
+			var form := "-" if String(st.type) == "" else String(st.type)
+			if bool(st.get("infer", false)):
+				form = ":="
+			if form != _local_form(s):
+				n.p["decl"] = form   # another block declares the name in another way: this one keeps its own
 			return _wire(val, n, "value")
 		"assign":
 			return _assign(st)
@@ -1972,7 +2165,7 @@ func _match(st: Dictionary, last: bool) -> bool:
 		# `var name` in a pattern: the arm's own variable, which the nodes under it read by name
 		arm["binds"] = []
 		if not bool(arm.plain):
-			for found in RegEx.create_from_string("\\bvar\\s+([A-Za-z_][A-Za-z_0-9]*)").search_all(Parser.new()._blank_strings(pattern)):
+			for found in RegEx.create_from_string("\\bvar\\s+(%s)" % T.NAME_RE).search_all(Parser.new()._blank_strings(pattern)):
 				var bound := found.get_string(1)
 				if _clash.has(bound) or _g.locals.any(func(l): return String(l.name) == bound):
 					return _fail("a match pattern that binds a name the function also uses for a variable")
@@ -2279,6 +2472,10 @@ func _static_int(e: Variant) -> bool:
 				return String(_funcs[String(e.fn.v)].get("declared_ret", "")) == "int"
 			return _type(e) == "int"
 		"attr":
+			if e.obj.k == "self" and _members.has(String(e.name)):
+				return String(_members[String(e.name)]) == "int" and (_typed_members.has(String(e.name)) or _inferred_members.has(String(e.name)))
+			if _members.has(_own_member(e.obj)) and not (_typed_members.has(_own_member(e.obj)) or _inferred_members.has(_own_member(e.obj))):
+				return false
 			if e.obj.k == "name" and (_members.has(String(e.obj.v)) or _scope.has(String(e.obj.v))) and not _static_typed(e.obj):
 				return false
 			return _type(e) == "int"
@@ -2418,11 +2615,11 @@ func _store_op(target: Dictionary, op: String, amount: Dictionary) -> int:
 	while t.k == "paren":
 		t = t.a
 	if t.k == "attr" and t.obj.k == "self":
-		t = {"k": "name", "v": t.name}
+		t = {"k": "name", "v": t.name, "own": true}
 	if t.k == "name":
 		var nm := String(t.v)
 		var n := {}
-		if _scope.has(nm):
+		if _scope.has(nm) and not t.has("own"):
 			if _scope[nm].k == "param" and _is_fn:
 				_param_local(nm, String(_scope[nm].t))
 				n = _exec("local_set", {"name": nm, "op": op})
@@ -2473,7 +2670,7 @@ func _store(target: Dictionary, val: Dictionary) -> bool:
 			return _store_name(String(target.v), val)
 		"attr":
 			if target.obj.k == "self":
-				return _store_name(String(target.name), val)
+				return _store_name(String(target.name), val, true)
 			var bt := _type(target.obj)
 			var members := R.break_members(bt)
 			var member_at := -1
@@ -2543,10 +2740,10 @@ func _store_part(holder: Dictionary, part: String, val: Dictionary, op := "") ->
 	while h.k == "paren":
 		h = h.a
 	if h.k == "attr" and h.obj.k == "self":
-		h = {"k": "name", "v": h.name}
+		h = {"k": "name", "v": h.name, "own": true}
 	if h.k == "name":
 		var nm := String(h.v)
-		if _scope.has(nm):
+		if _scope.has(nm) and not h.has("own"):
 			if _scope[nm].k == "param" and _is_fn:
 				_param_local(nm, String(_scope[nm].t))
 				var pn := _exec("local_set", {"name": nm, "part": part}.merged(extra))
@@ -2606,8 +2803,9 @@ func _param_local(nm: String, type: String) -> void:
 	_g.locals.append({"name": nm, "type": type, "default": "", "param": true})
 
 
-func _store_name(nm: String, val: Dictionary) -> bool:
-	if _scope.has(nm):
+## `own`: written `self.name`, so the member, also where a local or a parameter has its name.
+func _store_name(nm: String, val: Dictionary, own := false) -> bool:
+	if _scope.has(nm) and not own:
 		var s: Dictionary = _scope[nm]
 		if s.k == "param" and _is_fn:
 			_param_local(nm, String(s.t))
@@ -2910,8 +3108,9 @@ func _lower(e: Variant, depth: int) -> Dictionary:
 	return {}
 
 
-func _name(nm: String, depth: int) -> Dictionary:
-	if _scope.has(nm):
+## `own`: written `self.name`, so the member, also where a local or a parameter has its name.
+func _name(nm: String, depth: int, own := false) -> Dictionary:
+	if _scope.has(nm) and not own:
 		var s: Dictionary = _scope[nm]
 		if s.k == "local":
 			return {"n": _data("local_get", {"name": String(s.name)}, depth), "pin": "value", "t": String(s.t)}
@@ -2938,6 +3137,10 @@ func _name(nm: String, depth: int) -> Dictionary:
 		return {"sig": nm, "own": true}
 	if _funcs.has(nm):
 		return {"fnref": nm}
+	if own and _scope.has(nm) and R.find_property(_cls, nm).is_empty() and R.find_signal(_cls, nm).is_empty():
+		# a constant, say, whose bare name is the local's here
+		var ct := String(_consts.get(nm, "any"))
+		return {"n": _data("const", {"expr": "self." + nm, "label": nm, "t": ct if ct != "" else "any"}, depth), "pin": "value", "t": ct if ct != "" else "any"}
 	if CONSTANTS.has(nm):
 		return {"lit": nm, "t": String(CONSTANTS[nm])}
 	if _consts.has(nm):
@@ -2956,7 +3159,7 @@ func _name(nm: String, depth: int) -> Dictionary:
 			return {"n": _data("autoload", {"name": nm, "cls": String(al[1])}, depth), "pin": "value", "t": String(al[1])}
 	if T.class_known(nm) or R.api.types.has(nm) or Engine.has_singleton(nm):
 		return {"typeref": nm}
-	if nm == nm.to_upper() and nm.is_valid_identifier() and not nm.is_valid_int():
+	if nm == nm.to_upper() and nm.is_valid_unicode_identifier() and not nm.is_valid_int():
 		# a constant of the engine or of a parent class (OK, KEY_ESCAPE, CONNECT_ONE_SHOT, SUCCESS...)
 		return {"n": _data("const", {"expr": nm, "label": nm, "t": "any"}, depth), "pin": "value", "t": "any"}
 	_fail("'%s' is not something this script declares" % nm)
@@ -2965,7 +3168,7 @@ func _name(nm: String, depth: int) -> Dictionary:
 
 func _attr(e: Dictionary, depth: int) -> Dictionary:
 	if e.obj.k == "self":
-		return _name(String(e.name), depth)
+		return _name(String(e.name), depth, true)
 	var obj := _lower(e.obj, depth + 1)
 	if obj.is_empty():
 		return {}
@@ -3045,6 +3248,9 @@ func _finish(n: Dictionary, args: Array, depth: int, target: Dictionary, want: b
 		if args.size() > pins.size():
 			_fail("too many arguments")
 			return {}
+	if args.is_empty() and String(n.kind) == "util" and not pins.is_empty():
+		n.p["none"] = true   # print() with nothing in it: no pin, which would be written as print(null)
+		d = R.describe(n, bp, _g)
 	if not target.is_empty() and not _wire(target, n, "target"):
 		return {}
 	var vals := _ordered(args, depth + 1)
@@ -3213,7 +3419,8 @@ func _call(e: Dictionary, depth: int, want: bool) -> Dictionary:
 		return _finish(_data("call_parent", pp, depth), args, depth, {}, want, false)
 	if fn.k == "name":
 		var nm := String(fn.v)
-		if _scope.has(nm) or _members.has(nm):
+		if (_scope.has(nm) or _members.has(nm)) and not _funcs.has(nm) and R.util(nm).is_empty() and R.find_method(_cls, nm).is_empty() \
+				and not Compiler.GD_FUNCTIONS.has(nm):
 			_fail("calling a variable")
 			return {}
 		# A function of the script named like one of GDScript's own (log, range, len ...) does not hide it: the

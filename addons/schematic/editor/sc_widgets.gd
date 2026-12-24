@@ -229,6 +229,12 @@ static func _fmt(v: float) -> String:
 	return T.to_literal(v).trim_suffix(".0")
 
 
+## For what a type's own field cannot show, such as a constant of the script or a sum: its code. The field would
+## show some other value, and save that over it.
+static func _code_field(literal: String, on_change: Callable, compact: bool) -> Control:
+	return make_value_editor("any", "", literal, on_change, compact)
+
+
 ## Builds an editor for a literal of the given pin type, or null when the type has no inline editor.
 ## `on_change` receives the new literal (GDScript source text).
 static func make_value_editor(type: String, enum_name: String, literal: String, on_change: Callable, compact := true) -> Control:
@@ -238,20 +244,29 @@ static func make_value_editor(type: String, enum_name: String, literal: String, 
 			var ob := OptionButton.new()
 			ob.add_theme_font_size_override("font_size", si(12))
 			ob.fit_to_longest_item = false
-			var cur := int(T.parse_literal(literal, values[0][1]))
+			var cur: Variant = T.parse_literal(literal, values[0][1] if literal == "" else null)
+			var at := -1
 			for i in values.size():
 				ob.add_item(String(values[i][0]).capitalize(), i)
-				if int(values[i][1]) == cur:
-					ob.select(i)
+				# (a script says which one by its name: Node.PROCESS_MODE_ALWAYS)
+				if (int(values[i][1]) == int(cur)) if cur != null else (literal.get_slice(".", literal.count(".")) == String(values[i][0])):
+					at = i
+			ob.select(at)
+			if at == -1:
+				ob.text = literal
 			ob.item_selected.connect(func(i): on_change.call(str(int(values[i][1]))))
 			return ob
 	match type:
 		"bool":
+			if not literal in ["", "true", "false"]:
+				return _code_field(literal, on_change, compact)
 			var cb := CheckBox.new()
 			cb.button_pressed = literal == "true"
 			cb.toggled.connect(func(on): on_change.call("true" if on else "false"))
 			return cb
 		"int":
+			if literal != "" and not literal.is_valid_int():
+				return _code_field(literal, func(lit: String): on_change.call(str(int(lit.to_float())) if lit.is_valid_float() else lit), compact)
 			var le := _small_line(literal if literal != "" else "0", 44)
 			_commit_line(le, func():
 				var v := le.text.to_int() if le.text.is_valid_int() else int(le.text.to_float())
@@ -259,14 +274,20 @@ static func make_value_editor(type: String, enum_name: String, literal: String, 
 				on_change.call(str(v)))
 			return le
 		"float":
-			var le := _small_line(_fmt(float(T.parse_literal(literal, 0.0))), 44)
+			var number: Variant = T.parse_literal(literal, 0.0 if literal == "" else null)
+			if not typeof(number) in [TYPE_FLOAT, TYPE_INT]:
+				return _code_field(literal, func(lit: String): on_change.call(T.to_literal(lit.to_float()) if lit.is_valid_float() else lit), compact)
+			var le := _small_line(_fmt(float(number)), 44)
 			_commit_line(le, func():
 				var v := le.text.to_float() if le.text.is_valid_float() else 0.0
 				le.text = _fmt(v)
 				on_change.call(T.to_literal(v)))
 			return le
 		"String", "StringName", "NodePath":
-			var le := _small_line(str(T.parse_literal(literal, "")), 70 if compact else 140)
+			var text: Variant = T.parse_literal(literal, "" if literal == "" else null)
+			if not typeof(text) in [TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]:
+				return _code_field(literal, on_change, compact)
+			var le := _small_line(String(text), 70 if compact else 140)
 			if compact:
 				le.custom_minimum_size.x = clampf(le.get_theme_font("font").get_string_size(le.text, HORIZONTAL_ALIGNMENT_LEFT, -1, si(12)).x + s(18), s(70), s(148))
 			var prefix := "" if type == "String" else ("&" if type == "StringName" else "^")
@@ -276,9 +297,9 @@ static func make_value_editor(type: String, enum_name: String, literal: String, 
 			var n := 2 if type.begins_with("Vector2") else (3 if type.begins_with("Vector3") else 4)
 			var is_int := type.ends_with("i")
 			var cur: Variant = T.parse_literal(literal, null)
-			if cur != null and not typeof(cur) in [TYPE_VECTOR2, TYPE_VECTOR3, TYPE_VECTOR4, TYPE_VECTOR2I, TYPE_VECTOR3I, TYPE_VECTOR4I, TYPE_QUATERNION]:
-				# a plain number beside a vector (`direction * 3.0`): edit it as the value it is
-				return make_value_editor("any", "", literal, on_change, compact)
+			if literal != "" and not typeof(cur) in [TYPE_VECTOR2, TYPE_VECTOR3, TYPE_VECTOR4, TYPE_VECTOR2I, TYPE_VECTOR3I, TYPE_VECTOR4I, TYPE_QUATERNION]:
+				# (or a plain number beside a vector, `direction * 3.0`)
+				return _code_field(literal, on_change, compact)
 			var box := HBoxContainer.new()
 			box.add_theme_constant_override("separation", si(2))
 			var edits: Array[LineEdit] = []
@@ -301,11 +322,18 @@ static func make_value_editor(type: String, enum_name: String, literal: String, 
 				box.add_child(le)
 			return box
 		"Color":
+			# (a pin with nothing on it compiles to Color(), which is black)
+			var c: Variant = T.parse_literal(literal, Color() if literal == "" else null)
+			if typeof(c) != TYPE_COLOR:
+				return _code_field(literal, on_change, compact)
 			var cp := ColorPickerButton.new()
 			cp.custom_minimum_size = sv(Vector2(48, 20))
-			var c: Variant = T.parse_literal(literal, Color.WHITE)
-			cp.color = c if typeof(c) == TYPE_COLOR else Color.WHITE
-			cp.popup_closed.connect(func(): on_change.call(var_to_str(cp.color)))
+			cp.color = c
+			var saved := [cp.color]
+			cp.popup_closed.connect(func():
+				if cp.color != saved[0]:   # (having a look is no change)
+					saved[0] = cp.color
+					on_change.call(var_to_str(cp.color)))
 			return cp
 		"any":
 			var le := _small_line(literal, 50)
@@ -315,13 +343,13 @@ static func make_value_editor(type: String, enum_name: String, literal: String, 
 			_commit_line(le, func(): on_change.call(le.text.strip_edges()))
 			return le
 	if T.is_object(type) and T.is_a(type, "Resource") and ClassDB.class_exists(T.native_of(type)):
+		if not literal in ["", "null"] and not (literal.begins_with("preload(\"") and ResourceLoader.exists(literal.trim_prefix("preload(\"").trim_suffix("\")"))):
+			return _code_field(literal, on_change, compact)
 		var picker := EditorResourcePicker.new()
 		picker.base_type = T.native_of(type)
 		picker.custom_minimum_size.x = s(130)
 		if literal.begins_with("preload(\""):
-			var path := literal.trim_prefix("preload(\"").trim_suffix("\")")
-			if ResourceLoader.exists(path):
-				picker.edited_resource = load(path)
+			picker.edited_resource = load(literal.trim_prefix("preload(\"").trim_suffix("\")"))
 		picker.resource_changed.connect(func(res: Resource):
 			if res == null or res.resource_path == "" or res.resource_path.contains("::"):
 				if res != null:

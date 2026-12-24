@@ -119,18 +119,23 @@ const RENAME_AT := 0.6
 ## empty function), and a kit helper when that kit is not installed. user_edits takes owners from the graph's own
 ## compile for every block the two texts share, so neither matters there.
 
+## A pattern in which NAME stands for a GDScript name and WORD for one character of a name.
+static func _named(pattern: String) -> String:
+	return pattern.replace("NAME", T.NAME_RE).replace("WORD", "[0-9A-Za-z_\\x{80}-\\x{10FFFF}]")
+
+
 var _re_tl_machine := RegEx.create_from_string("^__tl_.+_\\d+_\\d+_(sample|run)$")
-var _re_hoist := RegEx.create_from_string("^\\t__p\\d+_\\w+_g\\d+ = ")
-var _re_connect := RegEx.create_from_string("^\\t(get_node\\(\\^\"(?:[^\"\\\\]|\\\\.)*\"\\)\\.)?([A-Za-z_]\\w*)\\.connect\\((_on_\\w+)\\)$")
+var _re_hoist := RegEx.create_from_string(_named("^\\t__p\\d+_WORD+_g\\d+ = "))
+var _re_connect := RegEx.create_from_string(_named("^\\t(get_node\\(\\^\"(?:[^\"\\\\]|\\\\.)*\"\\)\\.)?(NAME)\\.connect\\((_on_WORD+)\\)$"))
 var _re_autoplay := RegEx.create_from_string("^\\t__tl_.+_\\d+_\\d+_run\\(\\)$")
-var _re_action := RegEx.create_from_string("^\\tif ([A-Za-z_]\\w*)\\.is_action_(pressed|released)\\(&\"(?:[^\"\\\\]|\\\\.)*\"\\):$")
-var _re_action_call := RegEx.create_from_string("^\\t\\t__ia_\\w+_(pressed|released)\\(\\)$")
-var _re_key := RegEx.create_from_string("^\\tif ([A-Za-z_]\\w*) is InputEventKey and ([A-Za-z_]\\w*)\\.keycode == \\w+ and not ([A-Za-z_]\\w*)\\.echo:$")
-var _re_key_edge := RegEx.create_from_string("^\\t\\tif (not )?([A-Za-z_]\\w*)\\.pressed:$")
-var _re_key_call := RegEx.create_from_string("^\\t\\t\\t__\\w+_(pressed|released)\\(\\)$")
-var _re_stub := RegEx.create_from_string("^func ([A-Za-z_]\\w*)\\((_[A-Za-z_]\\w*(: [^,=()]+)?(, _[A-Za-z_]\\w*(: [^,=()]+)?)*)?\\) -> [^:]+:$")
-var _re_word := RegEx.create_from_string("^([A-Za-z_]\\w*)")
-var _re_enum_compact := RegEx.create_from_string("^enum [A-Za-z_]\\w* \\{ [A-Za-z_]\\w*(, [A-Za-z_]\\w*)* \\}$")
+var _re_action := RegEx.create_from_string(_named("^\\tif (NAME)\\.is_action_(pressed|released)\\(&\"(?:[^\"\\\\]|\\\\.)*\"\\):$"))
+var _re_action_call := RegEx.create_from_string(_named("^\\t\\t__ia_WORD+_(pressed|released)\\(\\)$"))
+var _re_key := RegEx.create_from_string(_named("^\\tif (NAME) is InputEventKey and (NAME)\\.keycode == WORD+ and not (NAME)\\.echo:$"))
+var _re_key_edge := RegEx.create_from_string(_named("^\\t\\tif (not )?(NAME)\\.pressed:$"))
+var _re_key_call := RegEx.create_from_string(_named("^\\t\\t\\t__WORD+_(pressed|released)\\(\\)$"))
+var _re_stub := RegEx.create_from_string(_named("^func (NAME)\\((_NAME(: [^,=()]+)?(, _NAME(: [^,=()]+)?)*)?\\) -> [^:]+:$"))
+var _re_word := RegEx.create_from_string(_named("^(NAME)"))
+var _re_enum_compact := RegEx.create_from_string(_named("^enum NAME \\{ NAME(, NAME)* \\}$"))
 
 
 # ================================================================ split
@@ -1310,6 +1315,19 @@ const NEW_EVENT_GAP := 200.0
 const RENAME_SURE := 0.9
 
 
+## The file's Timelines are as versions up to 0.5.0 wrote them: the graph is compared in that form. (Saving writes
+## the present one.)
+var _old_timelines := false
+var _re_tl_run := RegEx.create_from_string("(?m)^func __tl_.+_\\d+_\\d+_run\\(\\)")
+var _re_tl_runs := RegEx.create_from_string("(?m)^var __tl_.+_\\d+_\\d+_runs: int")
+
+
+func _compiler() -> Compiler:
+	var c := Compiler.new()
+	c.old_timelines = _old_timelines
+	return c
+
+
 func reimport(bp: Dictionary, file_code: String, opts := {}) -> Dictionary:
 	var t0 := Time.get_ticks_usec()
 	var rep := {"ok": false, "dry": bool(opts.get("dry", false)), "functions": [], "declarations": [], "refused": [], "comments_dropped": 0,
@@ -1317,7 +1335,8 @@ func reimport(bp: Dictionary, file_code: String, opts := {}) -> Dictionary:
 		"first_difference": [], "notes": [], "gentle": {}, "ms": 0.0}
 	var out := {"ok": false, "bp": bp.duplicate(true), "report": rep}
 	var code := Model.code_part(file_code)
-	var c0 := Compiler.new()
+	_old_timelines = _re_tl_run.search(code) != null and _re_tl_runs.search(code) == null
+	var c0 := _compiler()
 	var graph_code := Model.normalize_code(c0.compile(bp.duplicate(true)))
 	var e := user_edits(code, graph_code, c0)
 	var fb: Array = e.file_blocks
@@ -1380,7 +1399,7 @@ func reimport(bp: Dictionary, file_code: String, opts := {}) -> Dictionary:
 	var cand_c: Object = c0
 	var cand_blocks: Array = gb
 	if not renamed.is_empty() or decl_changed:
-		cand_c = Compiler.new()
+		cand_c = _compiler()
 		cand_blocks = split(Model.normalize_code(cand_c.compile(cand.duplicate(true))))
 		classify(cand_blocks, cand_c)
 	var entries_c := _entries(cand_blocks, cand_c)
@@ -1449,7 +1468,7 @@ func reimport(bp: Dictionary, file_code: String, opts := {}) -> Dictionary:
 	# 7. build, keeping the nodes of the lines that did not change where it can (see KEEPING WHAT DID NOT CHANGE)
 	var gctx := {}
 	if bool(opts.get("gentle", true)) and items.any(func(it): return String(it.action) == "rebuild"):
-		var fc := Compiler.new()
+		var fc := _compiler()
 		var fblocks := split(Model.normalize_code(fc.compile(fresh.duplicate(true))))
 		classify(fblocks, fc)
 		gctx = {"oc": cand_c, "ob": cand_blocks, "nc": fc, "nb": fblocks, "lines": conv.get("lines", {}), "writers": conv.get("writers", {}), "fresh": fresh,
@@ -1561,7 +1580,7 @@ func _build(res: Dictionary, items: Array, fresh: Dictionary, fb: Array, rep: Di
 
 ## Step 8 of reimport, the rule: refuses (in rep) unless `res` compiles to the file. Returns the result's form (_canon).
 func _check(res: Dictionary, fcanon: Dictionary, local_names: Dictionary, c0: Object, rep: Dictionary) -> Dictionary:
-	var cf := Compiler.new()
+	var cf := _compiler()
 	var res_code := Model.normalize_code(cf.compile(res.duplicate(true)))
 	var rcanon := _canon(split(res_code))
 	var diffs := _compare(fcanon, rcanon, local_names, rep)
@@ -1747,7 +1766,7 @@ func _reserved_used(fb: Array, name: String, reserved: Dictionary) -> String:
 	return ""
 
 
-var _re_ident := RegEx.create_from_string("[A-Za-z_][A-Za-z_0-9]*")
+var _re_ident := RegEx.create_from_string(T.NAME_RE)
 
 
 func _func_line(fb: Array, name: String) -> int:

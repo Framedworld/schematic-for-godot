@@ -319,6 +319,7 @@ that line.
 godot --headless --path . --import                                 # once after cloning: imports the demos' models and pictures
 godot --headless --path . --script res://tests/test_compile.gd
 godot --path . --editor -- --sc-selftest=res://tests/shot.gd        # also shot_input, shot_panels, shot_look, shot_alias, shot_macros, shot_tieins, shot_debug, shot_debugger, shot_interfaces, shot_collapse, shot_starters, shot_libs, shot_import, shot_data, shot_reuse, shot_flow_reroute, shot_edit_converted, shot_kit_missing, shot_public_kit, shot_kit_problems, shot_code_link, shot_code_link_run, shot_drift, shot_reimport, shot_node_comments
+godot --headless --path . --editor -- --sc-selftest=res://tests/shot_edits.gd   # renames, undo after a reload, collapse, split pins, saving while typing, the Data Table grid; the results are in tests/out/selftest_edits.log
 godot --headless --path . --script res://tests/test_data.gd
 godot --headless --path . --script res://tests/test_import.gd
 godot --headless --path . --script res://tests/test_convert.gd     # the converter's torture test: tests/convert/*.gd run as written and converted
@@ -330,6 +331,7 @@ godot --headless --path . --script res://tests/test_drift.gd       # telling a h
 godot --headless --path . --script res://tests/test_sync.gd        # a script split into its blocks: the user's code and the compiler's
 godot --headless --path . --script res://tests/test_reimport.gd    # a hand-edited file brought back into its graph, function by function
 godot --headless --path . --script res://tests/test_hardening.gd   # damaged or newer graph data, saving, kept originals, Show Flow changing nothing
+godot --headless --path . --script res://tests/test_generated.gd   # what the generated code does when it runs: Timelines, split pins, name clashes, event names
 godot --headless --path . --script res://tests/test_typed.gd       # generated code writes a type wherever the graph knows it
 godot --headless --path . --script res://tests/stress_convert.gd -- <folder of scripts>   # converts any scripts and checks the result (reads only)
 godot --headless --path . --script res://tests/test_libraries.gd
