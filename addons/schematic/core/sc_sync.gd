@@ -621,7 +621,7 @@ func classify_text(blocks: Array, bp := {}) -> void:
 				if _is_abstract(blk):
 					blk.owner = "carried"   # a function with no body (@abstract): kept as written
 					continue
-				if name.begins_with("__sc_") or helpers.has(name) or _re_tl_machine.search(name) != null or String(blk.text) == IMPLEMENTED_BY:
+				if name.begins_with("__sc_") or (helpers.has(name) and not fn_names.has(name)) or _re_tl_machine.search(name) != null or String(blk.text) == IMPLEMENTED_BY:
 					blk.owner = "compiler"
 					continue
 				if interfaces and not fn_names.has(name) and _is_stub(blk):
@@ -1739,6 +1739,8 @@ func _entries(blocks: Array, comp: Object) -> Dictionary:
 func _reserved(gb: Array, entries: Dictionary) -> Dictionary:
 	var out := {}
 	for b in gb:
+		if String(b.name) == R.DIALOGUE_BOX:
+			continue   # (the converter reads the lines that call it back as Say and Choice nodes)
 		if String(b.owner) == "compiler" and String(b.name) != "" and String(b.kind) in ["func", "var"]:
 			out[String(b.name)] = "which Schematic writes for itself (%s)" % _compiler_what(String(b.kind), String(b.name))
 	for nm in entries:

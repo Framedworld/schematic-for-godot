@@ -38,6 +38,8 @@ const LIST := [
 		"desc": "Keeps the score. Joins the 'game_state' group so pickups can add to it and HUDs can listen to it."},
 	{"id": "hud", "name": "Score HUD", "file": "HUD", "parent": "Label",
 		"desc": "A label that shows the Game State's score and updates whenever it changes."},
+	{"id": "dialogue_box", "name": "Dialogue Box", "file": "DialogueBox", "parent": "PanelContainer",
+		"desc": "Shows what Say and Choice nodes tell it: a name, a line and buttons for the options. Joins the 'dialogue_box' group. Put one in a CanvasLayer and make it look the way you like."},
 	{"id": "data_asset", "name": "Data Asset (row structure)", "file": "ItemRow", "parent": "Resource",
 		"desc": "A structure of fields, like an Unreal struct. Use it as the rows of a Data Table, or make single assets of it in the Inspector."},
 	{"id": "function_library", "name": "Function Library", "file": "FunctionLibrary", "parent": "RefCounted",
@@ -47,6 +49,81 @@ const LIST := [
 	{"id": "macro_library", "name": "Macro Library", "file": "MacroLibrary", "parent": "RefCounted",
 		"desc": "Macros shared with every schematic in the project. They appear under Macros in every action menu."},
 ]
+
+
+## The Dialogue Box, as code: the converter makes its nodes, comments included.
+const DIALOGUE_BOX := """extends PanelContainer
+
+## Sent when the player has read a line.
+signal line_read
+## Sent when the player picks an option.
+signal picked(index: int)
+
+var who_label: Label
+var text_label: Label
+var options_box: VBoxContainer
+
+
+func _ready() -> void:
+	# Say and Choice nodes find the box through this group
+	add_to_group("dialogue_box")
+	# along the bottom of the screen, growing upwards
+	set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	grow_vertical = Control.GROW_DIRECTION_BEGIN
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# the name, the line and the options, one below the other
+	var rows := VBoxContainer.new()
+	rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(rows)
+	who_label = Label.new()
+	rows.add_child(who_label)
+	text_label = Label.new()
+	text_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rows.add_child(text_label)
+	options_box = VBoxContainer.new()
+	options_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rows.add_child(options_box)
+	hide()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible or options_box.get_child_count() > 0:
+		return
+	var clicked: bool = event is InputEventMouseButton and event.is_pressed()
+	if clicked or event.is_action_pressed("ui_accept"):
+		get_viewport().set_input_as_handled()
+		line_read.emit()
+
+
+## A Say node calls this and goes on when it is done.
+func say(who: String, text: String) -> void:
+	who_label.text = who
+	text_label.text = text
+	show()
+	await line_read
+	hide()
+
+
+## A Choice node calls this. Gives back the number of the option picked, counted from 0, or -1 when there is none.
+func choose(options: Array) -> int:
+	for i in options.size():
+		# an option that is not to be shown is empty
+		if options[i] != "":
+			var button := Button.new()
+			button.text = options[i]
+			button.pressed.connect(picked.emit.bind(i))
+			options_box.add_child(button)
+	if options_box.get_child_count() == 0:
+		return -1
+	show()
+	options_box.get_child(0).grab_focus()
+	var index: int = await picked
+	for old in options_box.get_children():
+		options_box.remove_child(old)
+		old.queue_free()
+	hide()
+	return index
+"""
 
 
 ## Every starter on offer: the built-in ones, then those of the kits whose addon is in the project.
@@ -78,6 +155,10 @@ static func build(id: String, cls_name := "") -> Dictionary:
 	if s.is_empty():
 		return {}
 	R.ensure_api()
+	if id == "dialogue_box":
+		var made: Dictionary = (load("res://addons/schematic/core/sc_importer.gd") as Script).new().convert(DIALOGUE_BOX, {"class_name": cls_name} if cls_name != "" else {})
+		made.bp.description = String(s.desc)
+		return made.bp
 	if bool(s.get("kit", false)):
 		var kit_bp := Kits.build_starter(id, cls_name)
 		if String(kit_bp.get("description", "")) == "":

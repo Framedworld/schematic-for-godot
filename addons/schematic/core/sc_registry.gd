@@ -38,7 +38,8 @@ static var api: Dictionary = {}
 ##    helper: [name, "func header:", [[indent, "line"], ...]],   # optional shared helper function
 ##    exec_outs: [[pin_id, label]],                   # instead of the one `then`; `lines` says "@exec pin_id" for each
 ##    repeat: {min, label, ins, exec_outs},           # a group of pins the user can add to (see sc_kit_api.gd)
-##    color: "#rrggbb", preview: "text with {pin_id}"}   # the header's colour; a text shown on the node
+##    color: "#rrggbb", preview: "text with {pin_id}",   # the header's colour; a text shown on the node
+##    talk: true}                                     # Say and Choice only: see DIALOGUE in sc_compiler.gd
 ## An input pin may have a fifth part, how its value is edited: "multiline", or "row:<table>" (see row_table()).
 static var templates: Dictionary = {}
 ## Problems found while loading kits (see sc_kits.gd and docs/KITS.md), for the editor to show:
@@ -76,9 +77,49 @@ static func is_beat(n: Dictionary) -> bool:
 	return bool(t.get("beat", false)) and not bool(t.get("pure", false))
 
 
+## The function Say and Choice call to find what shows a conversation. A schematic that has a function of this name
+## uses its own.
+const DIALOGUE_BOX := "dialogue_box"
+
+
+## True for a Say or Choice node (see DIALOGUE in sc_compiler.gd). They can be named like a beat, and are one only
+## where the wires need it.
+static func is_talk(n: Dictionary) -> bool:
+	return String(n.kind) == "tpl" and bool(raw_template(n.p).get("talk", false))
+
+
+## True for a function graph that takes time: one with a Say, a Choice or a call that is waited for in it.
+static func graph_waits(g: Dictionary) -> bool:
+	return String(g.get("kind", "")) == "function" and (bool(g.get("latent", false))
+		or g.nodes.any(func(n): return is_talk(n) or bool(n.get("p", {}).get("await", false))))
+
+
+## What a new call of function graph `g` starts with: one that takes time is waited for.
+static func call_params(g: Dictionary) -> Dictionary:
+	return {"fn": g.name, "await": true} if graph_waits(g) else {"fn": g.name}
+
+
+static func _dialogue_templates() -> void:
+	var helper := [DIALOGUE_BOX, "func dialogue_box() -> Node:", [[1, "return get_tree().get_first_node_in_group(&\"dialogue_box\")"]]]
+	register_template("say", {"title": "Say", "cat": "Dialogue", "node": true, "latent": true, "talk": true, "color": "#7a4fc2",
+		"search": "dialogue dialog talk speak line text conversation subtitle parley",
+		"tip": "Shows a line of dialogue and waits until it has been read. The line goes to the first node in the group 'dialogue_box': any node of yours with a function say(who, text). The Dialogue Box starter is one.",
+		"ins": [["who", "Who", "String", "\"\""], ["text", "Text", "String", "\"\"", "multiline"]], "outs": [],
+		"lines": ["await dialogue_box().say({who}, {text})"], "helper": helper})
+	register_template("choice", {"title": "Choice", "cat": "Dialogue", "node": true, "latent": true, "talk": true, "color": "#7a4fc2",
+		"search": "dialogue dialog talk option answer reply response pick select menu conversation parley",
+		"tip": "Offers the player some options, waits for one to be picked and goes on from its pin. An option whose Show is false is left out. The node in the group 'dialogue_box' does the asking, with a function choose(options) that returns the number of the one picked, counted from 0, or -1 for none.",
+		"repeat": {"min": 1, "label": "Add Option", "ins": [["text_{i}", "Option {n}", "String", "\"\""], ["show_{i}", "Show {n}", "bool", "true"]],
+			"exec_outs": [["pick_{i}", "Option {n}"]]},
+		"exec_outs": [["none", "Nothing Picked"]], "outs": [],
+		"lines": ["match await dialogue_box().choose([{options}]):", "@each \t{i}:", "@each \t\t@exec pick_{i}", "\t_:", "\t\t@exec none"],
+		"helper": helper})
+
+
 static func _builtin_templates() -> void:
 	if templates.has("get_nodes_in_group"):
 		return
+	_dialogue_templates()
 	register_template("get_nodes_in_group", {"title": "Get All Nodes In Group", "cat": "Game|Groups", "pure": true, "node": true,
 		"search": "get all actors with tag of class find", "tip": "Every node in the scene tree that belongs to the group.",
 		"ins": [["group", "Group", "StringName", "&\"enemies\""]], "outs": [["ret", "Nodes", "Array[Node]"]],
@@ -757,7 +798,7 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			if t.has("repeat"):
 				var least := int(t.repeat.get("min", 1))
 				d["group"] = {"label": String(t.repeat.get("label", "Add Pin")), "more": KitApi.group_count(t, p) > least}
-			if t.get("beat", false) and String(p.get("beat", "")) != "":
+			if (t.get("beat", false) or t.get("talk", false)) and String(p.get("beat", "")) != "":
 				d.sub = "Beat: %s" % p.beat
 			if not d.pure:
 				d.ins.append(_exec_in())
@@ -1984,7 +2025,7 @@ static func schematic_actions(bp: Dictionary, graph: Dictionary) -> Array:
 		a.append(_act("Call " + dsp.name, "Event Dispatchers", "emit", {"name": dsp.name}, "", "broadcast emit"))
 	for g in bp.graphs:
 		if g.kind == "function":
-			a.append(_act(g.name, "Call Function", "call_self", {"fn": g.name}))
+			a.append(_act(g.name, "Call Function", "call_self", call_params(g)))
 			a.append(_act("Event reference: " + g.name, "Event Dispatchers|Create Event", "event_ref", {"fn": g.name}, "", "callable delegate"))
 		for n in g.nodes:
 			if n.kind == "custom_event":

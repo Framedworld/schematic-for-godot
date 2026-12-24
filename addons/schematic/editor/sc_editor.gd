@@ -4193,6 +4193,14 @@ func _node_details(g: Dictionary, n: Dictionary) -> void:
 			_cat_add(W.make_param_list(p.get("params", []), func(list: Array):
 				mutate("Edit Event Inputs", func(): p["params"] = list)
 				_refresh_details()))
+		"call_self", "call", "dyn_call":
+			if _can_wait(n):
+				_row("Wait Until Done", _check_box(bool(p.get("await", false)), func(on):
+					mutate("Toggle Wait Until Done", func():
+						if on:
+							p["await"] = true
+						else:
+							p.erase("await"))), "On: what follows runs when the function is done, for one that takes time (a conversation, say). Off: it runs straight away.")
 		"fn_entry", "fn_return", "macro_in", "macro_out":
 			_graph_details(g)
 			if n.kind in ["fn_entry", "fn_return"]:
@@ -4317,20 +4325,40 @@ func _node_details(g: Dictionary, n: Dictionary) -> void:
 		_note("ERROR: " + d.err)
 	if d.pure and n.kind != "reroute":
 		_note("Pure node: it has no exec pins and is evaluated each time one of its outputs is read.")
-	if d.latent:
+	if d.latent and (R.is_talk(n) or String(n.kind) in R.CALL_KINDS):
+		_note("Latent node: execution continues from its output later.")
+	elif d.latent:
 		_note("Latent node: execution continues from its output later. Only usable in the Event Graph.")
+
+
+## Whether a call can be told to wait: one of a function of this schematic that takes time, or of anything whose code
+## is not the engine's.
+func _can_wait(n: Dictionary) -> bool:
+	if bool(n.p.get("await", false)):
+		return true
+	match String(n.kind):
+		"call_self":
+			var fn := Model.graph_named(doc.bp, String(n.p.get("fn", "")))
+			if not fn.is_empty():
+				return R.graph_waits(fn)
+			return doc.bp.graphs.any(func(g): return g.nodes.any(R.is_talk) and g.nodes.any(func(e): return e.kind == "custom_event" and e.p.get("name", "") == n.p.get("fn", "")))
+		"call":
+			return not ClassDB.class_exists(String(n.p.get("cls", "Node")))
+	return String(n.kind) == "dyn_call"
 
 
 ## A kit's node: the name of its beat, and a box for each text of several lines.
 func _kit_node_details(g: Dictionary, n: Dictionary, d: Dictionary) -> void:
-	if R.is_beat(n):
+	var talk := R.is_talk(n) and (String(g.get("kind", "")) == "function" or String(n.p.get("beat", "")) != "")
+	if R.is_beat(n) or talk:
 		_row("Beat Name", _line(String(n.p.get("beat", "")), func(t: String):
 			mutate("Name Beat", func():
 				if t.strip_edges() == "":
 					n.p.erase("beat")
 				else:
 					n.p["beat"] = t.strip_edges())),
-			"A name to start this function at (its start_beat input), such as when a saved game is loaded. Without one the beat is called n%d, which changes if the node is made again." % int(n.id))
+			"A name to start this function at: give the function a String input called start_beat and pass this name to it. A node with a name needs no wire leading to it." if talk
+				else "A name to start this function at (its start_beat input), such as when a saved game is loaded. Without one the beat is called n%d, which changes if the node is made again." % int(n.id))
 	for pin in d.ins:
 		if not pin.get("multiline", false) or g.wires.any(func(w): return int(w[2]) == int(n.id) and String(w[3]) == String(pin.id)):
 			continue

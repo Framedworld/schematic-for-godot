@@ -2176,21 +2176,38 @@ func _match(st: Dictionary, last: bool) -> bool:
 			cases.append([pattern, pattern])
 	if default_at != -1 and default_at != st.arms.size() - 1:
 		return _fail("a match with patterns after the catch-all")
-	var sel := _value(st.subject, 1)
-	if sel.is_empty():
+	var options := _options_of(st, cases, default_at)
+	var texts := []   # a Choice's: [pin, value]
+	for i in options.size():
+		var opt: Dictionary = options[i]
+		_inline_mode += 1   # (they are worked out where the list is, each condition before its text)
+		if opt.k == "tern":
+			texts.append(["show_%d" % i, _value(opt.c, 1)])
+		texts.append(["text_%d" % i, _value(opt.a if opt.k == "tern" else opt, 1)])
+		_inline_mode -= 1
+	if texts.any(func(t): return t[1].is_empty()):
+		return false
+	var sel := _value(st.subject, 1) if options.is_empty() else {}
+	if sel.is_empty() and options.is_empty():
 		return false
 	var seq := {}
 	if not last:
 		seq = _exec("sequence", {"n": 2}, "exec", "then_0")
 		_cx = float(seq.x) + 250.0
 	var st_type := String(sel.get("t", "any"))
-	var n := _exec("switch", {"t": st_type if st_type in ["int", "String", "StringName", "bool", "float"] else "any", "cases": cases}, "exec", "case_0")
-	if not _wire(sel, n, "sel"):
+	var n := _exec("tpl", {"id": "choice", "n": options.size()}, "exec", "pick_0") if not options.is_empty() \
+		else _exec("switch", {"t": st_type if st_type in ["int", "String", "StringName", "bool", "float"] else "any", "cases": cases}, "exec", "case_0")
+	for t in texts:
+		if not _wire(t[1], n, t[0]):
+			return false
+	if options.is_empty() and not _wire(sel, n, "sel"):
 		return false
 	var bx := float(n.x) + 320.0
 	var case_no := 0
 	for i in st.arms.size():
 		var arm_pin := "default" if i == default_at else "case_%d" % case_no
+		if not options.is_empty():
+			arm_pin = "none" if i == default_at else "pick_%d" % case_no
 		_cursor = [n, arm_pin]
 		if i != default_at:
 			case_no += 1
@@ -2211,6 +2228,38 @@ func _match(st: Dictionary, last: bool) -> bool:
 	return true
 
 
+## The arguments of `dialogue_box().<method>(...)`, which a Say or Choice node is written as (see DIALOGUE in
+## sc_compiler.gd); null for anything else.
+func _box_call(e: Variant, method: String, count: int) -> Variant:
+	if e == null or e.k != "call" or e.fn.k != "attr" or String(e.fn.name) != method or e.args.size() != count or e.args.has(null):
+		return null
+	var box: Dictionary = e.fn.obj
+	if box.k != "call" or box.fn.k != "name" or String(box.fn.v) != R.DIALOGUE_BOX or not box.args.is_empty() \
+			or _scope.has(R.DIALOGUE_BOX) or not T.is_a(_cls, "Node"):
+		return null
+	return e.args
+
+
+## The options of a `match await dialogue_box().choose([...]):` that is just what a Choice node is written as: an arm
+## for each option in order, and a `_:` only if it does something. [] for any other match.
+func _options_of(st: Dictionary, cases: Array, default_at: int) -> Array:
+	if st.subject == null or st.subject.k != "await":
+		return []
+	var args: Variant = _box_call(st.subject.a, "choose", 1)
+	if args == null or args[0].k != "array" or args[0].items.is_empty() or args[0].items.size() != cases.size() or args[0].items.has(null):
+		return []
+	for i in cases.size():
+		if String(cases[i][0]) != str(i):
+			return []
+	if default_at != -1 and st.arms[default_at].body.all(func(s): return s.k == "pass"):
+		return []
+	for it in args[0].items:
+		if it.k == "tern" and (it.a == null or it.b == null or it.c == null or Parser.unparse(it.b) != "\"\"" or Parser.unparse(it.c) == "true"):
+			return []
+	_awaits = true
+	return args[0].items
+
+
 ## `await something`. A call that waits becomes that call node told to wait; the usual timer wait becomes a
 ## Wait node; anything else that can be waited for (a signal) goes into a Wait For node.
 func _await(e: Dictionary, depth: int, want: bool) -> Dictionary:
@@ -2221,6 +2270,13 @@ func _await(e: Dictionary, depth: int, want: bool) -> Dictionary:
 	if a == null:
 		_fail("an await the parser did not understand")
 		return {}
+	var line: Variant = _box_call(a, "say", 2) if not want and _inline_mode == 0 else null
+	if line != null:
+		var said := _ordered(line, 1)
+		if said.size() != 2:
+			return {}
+		var say := _exec("tpl", {"id": "say"})
+		return {"none": true} if _wire(said[0], say, "who") and _wire(said[1], say, "text") else {}
 	if a.k == "call":
 		_last_call = {}
 		var before: int = _g.nodes.size()

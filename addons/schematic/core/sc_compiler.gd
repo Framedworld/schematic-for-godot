@@ -186,7 +186,7 @@ func _compile_once(schematic: Dictionary) -> String:
 	for src_graph in bp.graphs:
 		if src_graph.kind == "macro" or _lam_graphs.has(String(src_graph.name)):
 			continue
-		_load_graph(_expand(src_graph))
+		_load(src_graph)
 		var g: Dictionary = _g
 		if g.kind == "function":
 			_compile_function(g)
@@ -196,6 +196,8 @@ func _compile_once(schematic: Dictionary) -> String:
 		for tn in g.nodes:
 			if tn.kind == "timeline":
 				_compile_timeline(tn, is_node)
+			elif R.is_talk(tn) and String(tn.p.get("beat", "")) != "":
+				_err(_gid, int(tn.id), "A Beat Name only works inside a function. Move this conversation to a function graph to start it at '%s'" % tn.p.beat, true)
 			elif R.is_beat(tn):
 				_err(_gid, int(tn.id), "'%s' starts a beat, which only works inside a function. Move it to a function graph" % _title(tn))
 		var entries: Array = g.nodes.filter(func(n): return n.kind in ["event", "custom_event", "input_action", "signal_event", "key_event"])
@@ -1604,7 +1606,7 @@ func _lambda_functions() -> void:
 					if not _lam_failed.has(nm):
 						lambda_notes[nm] = "the place it is used is never written"
 					again = true
-					_load_graph(_expand(g))
+					_load(g)
 					_compile_function(_g)
 
 
@@ -1724,11 +1726,11 @@ func _inline_lambda(lg: Dictionary, outer: Array, at: Array, scope: Dictionary) 
 		visible[o] = true
 	# compile the lambda's graph in place of the code around it
 	var saved := [_g, _gid, _nodes, _inw, _outw, _desc, _out, _entry_id, _stmts, _path, _in_function, _loop, _origin, _inline,
-		_headers, _active, _lam, _chain_from, _rename, _depth, _beats, _held, _exec_node]
+		_headers, _active, _lam, _chain_from, _rename, _depth, _beats, _held, _exec_node, _joints, _made]
 	_visible.append(visible)
 	var saved_carry := _carry   # (the comments waiting for the line around the lambda wait for it still)
 	_carry = {"above": [], "tail": ""}
-	_load_graph(_expand(lg))
+	_load(lg)
 	var gid := _gid
 	var entry := {}
 	for n in _g.nodes:
@@ -1785,6 +1787,8 @@ func _inline_lambda(lg: Dictionary, outer: Array, at: Array, scope: Dictionary) 
 	_depth = saved[19]
 	_beats = saved[20]
 	_held = saved[21]
+	_joints = saved[23]
+	_made = saved[24]
 	_exec_node = saved[22]
 	var exprs: Dictionary = pin_exprs.get(_cur_block, {})
 	var prefix := "%d:" % gid
@@ -1988,13 +1992,14 @@ func _name_beats() -> void:
 	_beat_named = {}
 	var taken := {}
 	var numbered := RegEx.create_from_string("^n\\d+$")
+	var needed := _talk_beats()
 	for n in _g.nodes:
-		if not R.is_beat(n):
-			continue
 		var id := int(n.id)
+		if not R.is_beat(n) and not needed.has(id):
+			continue
 		var name := String(n.p.get("beat", "")).strip_edges()
 		if name == "":
-			_beats[id] = "n%d" % id
+			_beats[id] = "n%d" % int(_origin.get(id, id) if _joints.has(id) else id)
 			continue
 		if name == BEAT_START or numbered.search(name) != null:
 			_err(_gid, id, "'%s' can't be the name of a beat: Schematic uses \"start\", and names like \"n12\", for its own" % name)
@@ -2122,6 +2127,331 @@ func _beat_value(src: Dictionary, consumer: int) -> void:
 						todo.append(int(to[0]))
 
 
+# ---------------------------------------------------------------- dialogue
+# DIALOGUE. Say and Choice (templates with `talk: true`) are written the way a person writes a conversation:
+#
+#   await dialogue_box().say("Alice", "Coffee?")
+#   match await dialogue_box().choose(["Yes", "No"]):
+#       0:
+#           await dialogue_box().say("Alice", "Here you go.")
+#       1:
+#           await dialogue_box().say("Alice", "Suit yourself.")
+#       _:
+#           return
+#   await dialogue_box().say("Alice", "Bye!")
+#
+# Three things make that so, all of them only in a graph with one of these nodes in it:
+# 1. Where the ways out of a Choice, Branch, Switch ... all come together again, what follows is written once, after
+#    the branches (_shape), and not copied into each. A way that ends before that gets a `return`. In the graph being
+#    compiled this is a Sequence that waits, put before the branching node (a joint): its first pin leads to that
+#    node and its second to the place where the ways meet.
+# 2. A wire back to an earlier line is a `while` loop, as anywhere (_mark_headers).
+# 3. Where ways meet in a manner that neither can say, or a line has a Beat Name to start at, the function is written
+#    in beat form (see BEATS) with as few beats as will do (_talk_beats).
+
+var _joints: Dictionary = {}   # node id of a joint of the graph that is loaded -> the node execution came to it from
+
+var _made: Dictionary = {}     # the joints and the returns made with them: {id: true}
+
+## Nodes that execution starts at.
+const STARTS := ["fn_entry", "event", "custom_event", "input_action", "signal_event", "key_event"]
+## Nodes that take one of their ways out, and all of whose ways out are written as branches.
+const FORKS := ["branch", "switch", "is_valid", "cast", "table_row"]
+## Nodes after which execution always goes on with what is wired to their one execution output.
+const STEPS := ["call", "bcall", "util", "call_self", "call_parent", "dyn_call", "dyn_set", "await_value", "iface_call", "message",
+	"set_prop", "var_set", "local_set", "set_index", "print", "code", "emit", "bind_signal", "unbind_signal", "await_signal", "new",
+	"spawn", "var_inc", "delay", "reroute", "fn_return"]
+
+
+## Loads a graph for compiling: its macros written out, and its conversations given their joints.
+func _load(src: Dictionary) -> void:
+	_joints = {}
+	_made = {}
+	_load_graph(_expand(src))
+	if _g.nodes.any(R.is_talk):
+		_shape()
+
+
+## The wires of exec output pins, by node: {id: [[output pin, target id, target pin], ...]}, unwired pins with -1.
+func _ways_of(n: Dictionary) -> Array:
+	var out := []
+	for o in _d(n).outs:
+		if o.type == "exec" or (String(n.kind) == "reroute" and String(n.p.get("t", "")) == "exec"):
+			var tgt := _follow(int(n.id), String(o.id))
+			out.append([String(o.id), int(tgt[0]), String(tgt[1])])
+	return out
+
+
+## True when more of node `n` runs after what is wired to its output `pin` did (see _held).
+func _way_is_held(n: Dictionary, pin: String) -> bool:
+	match String(n.kind):
+		"for", "for_each", "for_each_dict", "while", "timeline":
+			return pin != "completed"
+		"sequence":
+			for i in range(int(pin.trim_prefix("then_")) + 1, int(n.p.get("n", 2))):
+				if _wired_out(int(n.id), "then_%d" % i):
+					return true
+		"tpl":
+			var lines: Array = R.template_of(n.p).get("lines", [])
+			for k in lines.size():
+				if KitApi.exec_pin(String(lines[k])) == pin and KitApi.goes_on(lines, k):
+					return true
+	return false
+
+
+## What the exec wires of the loaded graph look like: {ways: {id: _ways_of}, into: {id: [ids of nodes wired to it]},
+## held: {id: true for what is reached from a held way}, order: ids in the order they are first reached, back: {id: true
+## for what a wire leads back to}, met: ids that two or more ways lead forward to}.
+func _flow() -> Dictionary:
+	var ways := {}
+	var into := {}
+	var held_starts := []
+	for n in _g.nodes:
+		var w := _ways_of(n)
+		if w.is_empty():
+			continue
+		ways[int(n.id)] = w
+	# (what no event, entry or Beat Name leads to is not written, so it doesn't count)
+	var starts := []
+	for n in _g.nodes:
+		if String(n.kind) in STARTS or (String(n.kind) == "tpl" and String(n.p.get("beat", "")) != "") or _joints.has(int(n.id)) and n.p.has("beat"):
+			starts.append(int(n.id))
+	# depth first, keeping its own stack: a wire to a node still on the stack leads back
+	var state := {}
+	var order := []
+	var back := {}
+	var ahead := {}
+	for start in starts:
+		if state.has(start):
+			continue
+		state[start] = 1
+		order.append(start)
+		var stack := [[start, 0]]
+		while not stack.is_empty():
+			var f: Array = stack[-1]
+			var w: Array = ways.get(f[0], [])
+			if f[1] >= w.size():
+				state[f[0]] = 2
+				stack.pop_back()
+				continue
+			var way: Array = w[f[1]]
+			f[1] += 1
+			var to: int = way[1]
+			if not _nodes.has(to):
+				continue
+			if _way_is_held(_nodes[f[0]], way[0]):
+				held_starts.append(to)
+			if int(state.get(to, 0)) == 1:
+				back[to] = true
+				continue
+			ahead[to] = int(ahead.get(to, 0)) + 1
+			if not state.has(to):
+				state[to] = 1
+				order.append(to)
+				stack.append([to, 0])
+	for id in order:
+		for w in ways.get(id, []):
+			if w[1] != -1:
+				into.get_or_add(w[1], []).append(id)
+	var held := {}
+	while not held_starts.is_empty():
+		var id: int = held_starts.pop_back()
+		if held.has(id):
+			continue
+		held[id] = true
+		for w in ways.get(id, []):
+			if w[1] != -1:
+				held_starts.append(w[1])
+	return {"ways": ways, "into": into, "held": held, "order": order, "back": back, "met": order.filter(func(id): return int(ahead.get(id, 0)) > 1)}
+
+
+## Gives the loaded graph its joints. The graph itself is not changed: a copy of its lists is.
+func _shape() -> void:
+	var plain := _g
+	var plain_origin := _origin
+	var banned := {}
+	while true:
+		_origin = plain_origin.duplicate()
+		_joints = {}
+		_made = {}
+		_load_graph({}.merged(plain).merged({"nodes": plain.nodes.duplicate(), "wires": plain.wires.duplicate()}, true))
+		var cut := {}    # "id:pin" of the ways that led to where a joint now goes on
+		var at := 0
+		var flow := _flow()
+		var order: Array = flow.order
+		while at < order.size():
+			var id: int = order[at]
+			at += 1
+			if banned.has(id) or _joints.has(id):
+				continue
+			var meet := _meeting(id, flow, cut)
+			if not meet.is_empty():
+				_add_joint(id, meet, flow, cut)
+				flow = _flow()
+		if String(_g.kind) != "function":
+			return
+		# ways that meet inside the branches of a joint, but not all of them, can't be beats: do without that joint
+		var again := false
+		flow = _flow()
+		for met in flow.met:
+			if not flow.held.has(met) or _talk_after(met, flow).is_empty():
+				continue
+			for j in _joints:
+				var x := int(_follow(j, "then_0")[0])
+				if not banned.has(x) and _reaches(x, met, flow):
+					banned[x] = true
+					again = true
+		if not again:
+			return
+
+
+func _reaches(from: int, to: int, flow: Dictionary) -> bool:
+	var seen := {}
+	var todo := [from]
+	while not todo.is_empty():
+		var id: int = todo.pop_back()
+		if id == to:
+			return true
+		if id == -1 or seen.has(id):
+			continue
+		seen[id] = true
+		for w in flow.ways.get(id, []):
+			todo.append(w[1])
+	return false
+
+
+## Where all the ways out of node `x` come together again: {to: [id, pin], inside: {id: true}, ends: [[id, pin], ...]},
+## `inside` being the nodes between the two and `ends` the ways that stop before it. {} when there is no such place,
+## or when code could not say it (a way in from elsewhere, a node whose lines run past its branches, ...).
+func _meeting(x: int, flow: Dictionary, cut: Dictionary) -> Dictionary:
+	if not _is_fork(_nodes[x]) or flow.ways.get(x, []).filter(func(w): return w[1] != -1).size() < 2:
+		return {}
+	for to in flow.order:
+		if to == x or not to in flow.met or flow.held.has(to) and not flow.held.has(x):
+			continue
+		var inside := {}
+		var ends := []
+		var into_pins := {}
+		var ways_in := 0
+		var ok := true
+		var todo := [x]
+		while ok and not todo.is_empty():
+			var id: int = todo.pop_back()
+			for w in flow.ways.get(id, []):
+				if w[1] == to:
+					ways_in += 1
+					into_pins[w[2]] = true
+				elif w[1] == -1:
+					if cut.has("%d:%s" % [id, w[0]]):
+						ok = false   # (this way goes on after the branches it is in)
+					ends.append([id, w[0]])
+				elif w[1] == x or not (_is_fork(_nodes[w[1]]) or _is_step(_nodes[w[1]])) \
+						or not w[2] in ["exec", "i"] or String(_nodes[w[1]].p.get("beat", "")) != "":
+					ok = false
+				elif not inside.has(w[1]):
+					inside[w[1]] = true
+					todo.append(w[1])
+		if not ok or ways_in < 2 or into_pins.size() != 1 or not into_pins.keys()[0] in ["exec", "i"]:
+			continue
+		if not inside.keys().all(func(id): return flow.into[id].all(func(f): return f == x or inside.has(f))):
+			continue
+		if not ends.is_empty() and (flow.held.has(x) or not _g.get("outputs", []).is_empty()):
+			continue   # (a `return` would skip more than the ways that end do, or has to give something back)
+		return {"to": [to, into_pins.keys()[0]], "inside": inside, "ends": ends}
+	return {}
+
+
+func _is_fork(n: Dictionary) -> bool:
+	return String(n.kind) in FORKS or (R.is_talk(n) and R.raw_template(n.p).has("repeat"))
+
+
+func _is_step(n: Dictionary) -> bool:
+	return String(n.kind) in STEPS or (String(n.kind) == "tpl" and not R.template_of(n.p).has("exec_outs") and not R.is_beat(n))
+
+
+func _add_joint(x: int, meet: Dictionary, flow: Dictionary, cut: Dictionary) -> void:
+	var next: int = _g.nodes.map(func(n): return int(n.id)).max() + 1
+	var joint := {"id": next, "kind": "sequence", "x": 0.0, "y": 0.0, "p": {"n": 2, "wait": true}, "d": {}}
+	_g.nodes.append(joint)
+	_origin[next] = int(_origin.get(x, x))
+	_joints[next] = 0
+	_made[next] = true
+	if String(_nodes[x].p.get("beat", "")) != "":
+		# started at the branching node by its name, the function has to come past the joint
+		joint.p["beat"] = _nodes[x].p.beat
+		var unnamed: Dictionary = _nodes[x].duplicate(true)
+		unnamed.p.erase("beat")
+		_g.nodes[_g.nodes.find(_nodes[x])] = unnamed
+	var wires := []
+	for w in _g.wires:
+		var from := int(w[0])
+		if int(w[2]) == int(meet.to[0]) and String(w[3]) == String(meet.to[1]) and (from == x or meet.inside.has(from)):
+			cut["%d:%s" % [from, w[1]]] = true
+		elif int(w[2]) == x and String(w[3]) == "exec":
+			wires.append([w[0], w[1], next, "exec"])
+		else:
+			wires.append(w)
+	wires.append([next, "then_0", x, "exec"])
+	wires.append([next, "then_1", int(meet.to[0]), String(meet.to[1])])
+	for e in meet.ends:
+		next += 1
+		_g.nodes.append({"id": next, "kind": "fn_return", "x": 0.0, "y": 0.0, "p": {}, "d": {}})
+		_origin[next] = int(_origin.get(int(e[0]), int(e[0])))
+		_made[next] = true
+		wires.append([int(e[0]), String(e[1]), next, "exec"])
+	_g.wires = wires
+	_load_graph(_g)
+
+
+## The first Say or Choice nodes (or joints before one) at or after node `id`.
+func _talk_after(id: int, flow: Dictionary) -> Array:
+	var out := []
+	var seen := {}
+	var todo := [id]
+	while not todo.is_empty():
+		var at: int = todo.pop_back()
+		if at == -1 or seen.has(at):
+			continue
+		seen[at] = true
+		if R.is_talk(_nodes[at]) or _joints.has(at):
+			out.append(at)
+		elif not R.is_beat(_nodes[at]):
+			for w in flow.ways.get(at, []):
+				todo.append(w[1])
+	return out
+
+
+## The Say and Choice nodes of the loaded function that have to be beats: {id: true}.
+func _talk_beats() -> Dictionary:
+	var out := {}
+	if not _g.nodes.any(R.is_talk):
+		return out
+	var flow := _flow()
+	var named := false
+	for n in _g.nodes:
+		if (R.is_talk(n) or _joints.has(int(n.id))) and String(n.p.get("beat", "")).strip_edges() != "":
+			out[int(n.id)] = true
+			named = true
+	var add := func(ids: Array) -> void:
+		for id in ids:
+			for talk in _talk_after(id, flow):
+				if not flow.held.has(talk):
+					out[talk] = true
+	add.call(flow.met)
+	if not out.is_empty() or _g.nodes.any(R.is_beat):
+		add.call(flow.back.keys())
+	if not named and not _g.nodes.any(R.is_beat) and _g.inputs.any(func(i): return String(i[0]) == BEAT_INPUT):
+		_err(_gid, _entry_of(), "The input '%s' does nothing yet: give the Say or Choice node to start at a Beat Name" % BEAT_INPUT, true)
+	return out
+
+
+func _entry_of() -> int:
+	for n in _g.nodes:
+		if String(n.kind) == "fn_entry":
+			return int(n.id)
+	return 0
+
+
 # ---------------------------------------------------------------- exec flow
 
 ## (Both walks below keep their own stack, so a chain of thousands of steps does not overflow the engine's.)
@@ -2193,7 +2523,7 @@ func _again(nid: int, pin: String) -> String:
 func _chain(nid: int, pin: String, ind: int, scope: Dictionary) -> bool:
 	var before := _out.size()
 	var visited := []
-	var from := _chain_from
+	var from := int(_joints.get(_chain_from, _chain_from))
 	_chain_from = 0
 	while nid != -1 and _nodes.has(nid):
 		if _beats.has(nid) and nid != _beat_open:
@@ -2229,7 +2559,7 @@ func _chain(nid: int, pin: String, ind: int, scope: Dictionary) -> bool:
 			break
 		_path[key] = true
 		visited.append(key)
-		if bp.get("trace", false) and not _lib and not _static_fn and not _d(_nodes[nid]).pure:
+		if bp.get("trace", false) and not _lib and not _static_fn and not _d(_nodes[nid]).pure and not _made.has(nid):
 			# Opt-in debug aid: tells the editor which nodes are running so it can light them up.
 			_member("var __sc_hits: Dictionary = {}", 0)
 			_member("var __sc_vals: Dictionary = {}", 0)
@@ -2298,7 +2628,10 @@ func _chain(nid: int, pin: String, ind: int, scope: Dictionary) -> bool:
 				_line(ind, trace_line, nid)
 		# (a reroute is a knot on the wire, not a place execution stops at: what comes after it was reached from
 		# the node before it, and the editor lights every piece of the wire between the two)
-		if String(_nodes[nid].kind) != "reroute":
+		var came_from := from
+		if _joints.has(nid):
+			from = 0   # (no wire of the graph leads from here to what comes after the branches)
+		elif String(_nodes[nid].kind) != "reroute":
 			from = nid
 		# the node's comments (see COMMENTS): its lines above and the end of its line go with the first line its
 		# step writes, its lines below after the last
@@ -2307,6 +2640,8 @@ func _chain(nid: int, pin: String, ind: int, scope: Dictionary) -> bool:
 		if commented:
 			_carry_node(np, ind)
 		var at := _out.size()
+		if _joints.has(nid):
+			_joints[nid] = came_from
 		var nxt := _step(_nodes[nid], pin, ind, scope)
 		if commented:
 			_comments_below(np.get("after", []), ind, at)
@@ -2451,7 +2786,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 	if d.err != "":
 		_err(_gid, id, d.err)
 		return STOP
-	if d.latent and _in_function and not bool(_g.get("latent", false)):
+	if d.latent and _in_function and not bool(_g.get("latent", false)) and not R.is_talk(n) and not String(n.kind) in R.CALL_KINDS:
 		_err(_gid, id, "Latent nodes (%s) can't be used inside functions. Use the Event Graph or a custom event, or mark the function as one that waits." % d.title)
 		return STOP
 	for pre_line in p.get("pre", []):
@@ -2465,6 +2800,8 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			for o in d.outs:
 				if o.type != "exec" and _wired_out(id, o.id):
 					has_ret = true
+			if has_ret and n.kind == "call_self" and not bool(p.get("await", false)) and R.graph_waits(Model.graph_named(bp, String(p.fn))):
+				_err(_gid, id, "'%s' takes time, so what it gives back is only there once it is done. Turn on Wait Until Done (Details) for this call" % p.fn)
 			if has_ret and _feeds_next_store(n, d):
 				# "x = f()" is written as that, not as "var t = f()" then "x = t"
 				_inline[id] = e
@@ -3035,7 +3372,7 @@ func _unbracket(n: Dictionary, pid: String, src: Dictionary, e: String) -> Strin
 static func reads_bare(src: Dictionary, n: Dictionary, pid: String) -> bool:
 	var kind := String(n.kind)
 	return WHOLE_PINS.get(kind, []).has(pid) or (kind in LISTED_KINDS and pid != "target") or (kind in ["index", "set_index"] and pid == "k") \
-		or _binds_tighter(src, n, pid)
+		or _binds_tighter(src, n, pid) or (R.is_talk(n) and (String(src.kind) != "select" or pid in ["who", "text"]))
 
 
 ## The operator an operator node writes, as [operator, how tightly it binds (the parser's scale), true for one
@@ -3529,12 +3866,24 @@ func _tpl_subs(n: Dictionary, t: Dictionary, scope: Dictionary) -> Dictionary:
 			subs[pi.id] = _in(n, pi.id, scope)
 			if String(pi.get("rows", "")) != "" and not _inw.has("%d:%s" % [int(n.id), pi.id]):
 				_check_row(n, pi)
-	if t.has("helper"):
+	if t.get("talk", false):
+		var options := PackedStringArray()
+		for i in KitApi.group_count(t, n.p) if t.has("repeat") else 0:
+			var show := String(subs["show_%d" % i])
+			options.append(String(subs["text_%d" % i]) + ("" if show == "true" else " if %s else \"\"" % show))
+		subs["options"] = ", ".join(options)
+	if t.has("helper") and not (t.get("talk", false) and _has_own(String(t.helper[0]))):
 		var lines := []
 		for l in t.helper[2]:
 			lines.append([int(l[0]), String(l[1]), 0, 0])
 		_helpers[String(t.helper[0])] = [String(t.helper[1]), lines]
 	return subs
+
+
+## True when the schematic, or the script it extends, has a function of this name.
+func _has_own(fn: String) -> bool:
+	return bp.graphs.any(func(g): return String(g.kind) == "function" and T.ident(String(g.name)) == fn) \
+		or not R.find_method(R.self_class(bp), fn).is_empty()
 
 
 ## A template's text with its {placeholders} filled in. In one pass: what a pin holds is never searched for more of
@@ -3569,6 +3918,8 @@ func _tpl_outs(id: int, t: Dictionary, subs: Dictionary, ind: int, scope: Dictio
 ## after can read them.
 func _tpl_branches(id: int, t: Dictionary, subs: Dictionary, ind: int, scope: Dictionary) -> Array:
 	var lines: Array = t.get("lines", [])
+	if t.get("talk", false) and not _wired_out(id, "none"):
+		lines = lines.slice(0, -2)   # (a Choice says `_:` only where something follows it)
 	var blocks := [[0, scope, false]]   # the blocks being written: [depth, names known there, outputs written]
 	for k in lines.size():
 		var extra := KitApi.depth(String(lines[k]))

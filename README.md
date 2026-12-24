@@ -157,7 +157,7 @@ other projects and are not in the repository.
 3. Create one: **New Schematic** in the toolbar, FileSystem right-click > Create New > **Schematic Class...**,
    or Scene tree right-click > **Attach New Schematic...**. Pick a starter (or Empty and a parent class), pick a file name.
    Starters are ready-wired graphs: Top-Down / Platformer / 3D Character, Pickup, Trigger Volume, Projectile, Spawner,
-   Health Component, Game State and Score HUD. They work alone and together (characters join the `player` group,
+   Health Component, Game State, Score HUD and Dialogue Box. They work alone and together (characters join the `player` group,
    the Game State joins `game_state`); pickups and triggers need a CollisionShape child, the Spawner a scene.
 4. Double-clicking a Schematic `.gd` in the FileSystem opens it in the graph editor.
 5. `demo/demo.tscn` + `demo/SC_Demo.gd` is a working example (press Space while it runs).
@@ -304,6 +304,32 @@ that line.
   with Play, Play from Start, Stop, Reverse, Reverse from End and Set New Time inputs, Update and Finished outputs,
   looping and auto play.
 - Event Dispatchers are real Godot signals; custom events and functions are real methods.
+- **Conversations**: **Say** shows a line and waits until it has been read, **Choice** offers options and goes on from
+  the one picked (Add Option for more; an option whose Show is false is left out; Nothing Picked is for a player who
+  walks away). They are written as the code a person would write, and code like it is read back as the same nodes:
+
+  ```gdscript
+  func talk() -> void:
+  	await dialogue_box().say("Alice", "I need some coffee.")
+  	match await dialogue_box().choose(["Here you go!", "I drank it" if honest else ""]):
+  		0:
+  			await dialogue_box().say("Alice", "Thank you!")
+  		1:
+  			await dialogue_box().say("Alice", "Shame.")
+  		_:
+  			return
+  	await dialogue_box().say("Alice", "Bye!")
+  ```
+
+  What shows them is yours: the first node in the group `dialogue_box`, with the functions `say(who, text)` and
+  `choose(options)`, which returns the number of the option picked counted from 0, or -1 for none (an empty text is an
+  option to leave out). The **Dialogue Box** starter is one: attach it to a PanelContainer in a CanvasLayer. There has
+  to be one in the scene. A schematic with a function of its own called `dialogue_box` uses that to find the box.
+  Where the branches of a Choice, Branch or Switch meet again, what follows is written once, after them; a wire back is
+  a `while` loop. A Beat Name (Details) lets a function start at that node: give it a String input `start_beat`. A
+  function with a Beat Name in it, or whose wires cross in a way blocks of code can't say, is written as a loop with a
+  `match` instead, and is then edited in the graph only. A call of a function with a conversation in it waits until it
+  is over (Wait Until Done in its Details).
 
 ## Layout
 
@@ -322,6 +348,7 @@ godot --path . --editor -- --sc-selftest=res://tests/shot.gd        # also shot_
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_edits.gd   # renames, undo after a reload, collapse, split pins, saving while typing, the Data Table grid; the results are in tests/out/selftest_edits.log
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_beats.gd   # breakpoints and stepping across beats
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_kit_v2.gd  # cards of kit API 2 nodes, and the editor API (docs/KITS.md)
+godot --headless --path . --editor -- --sc-selftest=res://tests/shot_dialogue.gd  # cards of Say and Choice, and the Dialogue Box starter on screen
 godot --headless --path . --script res://tests/test_data.gd
 godot --headless --path . --script res://tests/test_import.gd
 godot --headless --path . --script res://tests/test_convert.gd     # the converter's torture test: tests/convert/*.gd run as written and converted
@@ -336,6 +363,7 @@ godot --headless --path . --script res://tests/test_reimport.gd    # a hand-edit
 godot --headless --path . --script res://tests/test_hardening.gd   # damaged or newer graph data, saving, kept originals, Show Flow changing nothing
 godot --headless --path . --script res://tests/test_generated.gd   # what the generated code does when it runs: Timelines, split pins, name clashes, event names
 godot --headless --path . --script res://tests/test_beats.gd       # functions whose nodes start beats: jumps, hubs, named starts, long branching
+godot --headless --path . --script res://tests/test_dialogue.gd    # Say and Choice: the code, every way through, 400 random conversations, code back to nodes
 godot --headless --path . --script res://tests/test_typed.gd       # generated code writes a type wherever the graph knows it
 godot --headless --path . --script res://tests/stress_convert.gd -- <folder of scripts>   # converts any scripts and checks the result (reads only)
 godot --headless --path . --script res://tests/test_libraries.gd

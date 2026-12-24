@@ -958,7 +958,7 @@ func collapse_selection(as_function := false) -> void:
 		var sel := {}
 		for n in moved:
 			sel[int(n.id)] = true
-			if descs[int(n.id)].latent:
+			if descs[int(n.id)].latent and not R.is_talk(n) and not String(n.kind) in R.CALL_KINDS:
 				editor.toast("A function can't contain latent nodes such as Delay. Use Collapse to Macro instead.")
 				return
 		var exec_in := {}
@@ -1187,7 +1187,7 @@ func _macro_to_function(mg: Dictionary, m_in: Dictionary, m_out: Dictionary, cal
 		if int(w[0]) == int(call.id):
 			w[1] = "then" if String(w[1]) == "o_" + exec_out else "r_" + String(w[1]).trim_prefix("o_")
 	call.kind = "call_self"
-	call.p = {"fn": mg.name}
+	call.p = R.call_params(mg)
 
 
 ## Unreal's "Expand Node": replaces a macro node with a copy of the macro's nodes, wired the same way.
@@ -1623,7 +1623,8 @@ func _drop_data(at: Vector2, data: Variant) -> void:
 						m.position = Vector2i(get_screen_position() + at)
 						m.popup()
 				"fn", "event":
-					spawn("call_self", {"fn": data.name}, gpos)
+					var target := Model.graph_named(bp, String(data.name)) if data.kind == "fn" else {}
+					spawn("call_self", {"fn": data.name} if target.is_empty() else R.call_params(target), gpos)
 				"macro":
 					if String(data.name) == String(graph.get("name", "")):
 						editor.toast("A macro can't use itself.")
