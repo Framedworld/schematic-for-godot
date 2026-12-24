@@ -29,6 +29,7 @@ static var api: Dictionary = {}
 ## Template nodes: small table-driven nodes that expand to a line or expression of GDScript.
 ## Other plugins can add their own with register_template() - the Schematic equivalent of a custom K2 node.
 ##   {title, cat, tip, search, pure, latent, node (needs a Node schematic), always (run even if outputs unused),
+##    beat (the node starts a beat: see BEATS in sc_compiler.gd; {beat} in `lines` is the beat's name as text),
 ##    ins:  [[pin_id, label, type, default_literal or "self"]],
 ##    outs: [[pin_id, label, type]],
 ##    lines: ["statement using {pin_id}"],            # impure only
@@ -55,6 +56,14 @@ static func template_of(p: Dictionary) -> Dictionary:
 	if p.get("t") is Dictionary:
 		return p.t
 	return templates.get(String(p.get("id", "")), {})
+
+
+## True for a node that starts a beat (see BEATS in sc_compiler.gd). `p.beat` is the name its author gave it.
+static func is_beat(n: Dictionary) -> bool:
+	if String(n.kind) != "tpl":
+		return false
+	var t := template_of(n.p)
+	return bool(t.get("beat", false)) and not bool(t.get("pure", false))
 
 
 static func _builtin_templates() -> void:

@@ -68,6 +68,7 @@ var _path: Dictionary
 var _in_function: bool
 var _loop: int
 var _depth: int
+var _exec_node := 0   # the node with execution pins that is being written
 var _origin: Dictionary = {}   # expanded (macro-cloned) node id -> the macro call node the user sees
 var _helpers: Dictionary = {}
 var _construct := false   # schematic has a Construction Script graph
@@ -145,6 +146,7 @@ func _take(other: Object, code: String) -> String:
 	block_lines = other.block_lines
 	text_lines = other.text_lines
 	comment_lines = other.comment_lines
+	beat_graphs = other.beat_graphs
 	lambda_notes = lambda_notes.merged(other.lambda_notes, true)
 	return code
 
@@ -159,6 +161,7 @@ func _compile_once(schematic: Dictionary) -> String:
 	block_lines.clear()
 	text_lines.clear()
 	comment_lines.clear()
+	beat_graphs.clear()
 	R.ensure_api()
 	var is_node := T.is_a(R.self_class(bp), "Node")
 	if not T.class_known(R.self_class(bp)):
@@ -192,6 +195,8 @@ func _compile_once(schematic: Dictionary) -> String:
 		for tn in g.nodes:
 			if tn.kind == "timeline":
 				_compile_timeline(tn, is_node)
+			elif R.is_beat(tn):
+				_err(_gid, int(tn.id), "'%s' starts a beat, which only works inside a function. Move it to a function graph" % _title(tn))
 		var entries: Array = g.nodes.filter(func(n): return n.kind in ["event", "custom_event", "input_action", "signal_event", "key_event"])
 		entries.sort_custom(func(a, b): return a.y < b.y)
 		for n in entries:
@@ -609,8 +614,9 @@ func _merge_prelude(fn: String, header: String, pre: Array) -> void:
 ## several separate blocks (each branch of an if, say): then each of them declares it, as the blocks of a
 ## hand-written function would. Only when every such first line is a plain assignment that does not read the
 ## local, and every other use lies inside the block that line is in. True when done.
-## With `infer` the declaration is written "var x := ...", so its type is whatever GDScript infers.
-func _declare_in_place(lines: Array, name: String, hint: String, infer := false) -> bool:
+## With `infer` the declaration is written "var x := ...", so its type is whatever GDScript infers. With `at_top` a
+## local that is used is never declared here (one arm of a function with beats can't see what another declares).
+func _declare_in_place(lines: Array, name: String, hint: String, infer := false, at_top := false) -> bool:
 	var starts := []        # indices of the lines that become declarations
 	var depth := -1         # indentation of the declaration the current lines belong to, -1 outside any
 	var used := false
@@ -620,6 +626,8 @@ func _declare_in_place(lines: Array, name: String, hint: String, infer := false)
 			depth = -1   # that block has ended
 		if not text.contains(name) or _replace_word(text, name, "\u0001") == text:
 			continue
+		if at_top:
+			return false
 		used = true
 		if depth != -1:
 			continue
@@ -916,6 +924,8 @@ func _param_list(params: Array) -> String:
 func _load_graph(g: Dictionary) -> void:
 	_g = g
 	_gid = int(g.id)
+	_beats = {}
+	_held = []
 	_inline = {}
 	_nodes = {}
 	_inw = {}
@@ -1171,7 +1181,8 @@ func _block(name: String, header: String, entry: Dictionary, start_pin: String) 
 	_active = {}
 	_headers = {}
 	var tgt := _follow(entry.id, start_pin)
-	_mark_headers(tgt[0], tgt[1], {}, {})
+	if _beats.is_empty():
+		_mark_headers(tgt[0], tgt[1], {}, {})
 	# Outputs of this event that another event reads are copied to members on entry.
 	var prefix := "%d:p%d_" % [_gid, int(entry.id)]
 	for hk in _hoist:
@@ -1185,7 +1196,9 @@ func _block(name: String, header: String, entry: Dictionary, start_pin: String) 
 			_line(1, "%s = %s" % [mname, _event_pin_name(entry, pname)], int(entry.id))
 	_chain_from = int(entry.id)
 	_carry = {"above": [], "tail": ""}
-	if not _chain(tgt[0], tgt[1], 1, {}) and entry.get("p", {}).get("empty", {}).has(start_pin):
+	if not _beats.is_empty():
+		_beat_loop(entry, tgt)
+	elif not _chain(tgt[0], tgt[1], 1, {}) and entry.get("p", {}).get("empty", {}).has(start_pin):
 		_empty_comments(int(entry.id), start_pin, 1)   # an imported function of nothing but `pass  # later`
 		_line(1, "pass", int(entry.id))
 	_flush_carry()
@@ -1524,6 +1537,7 @@ func _compile_function(g: Dictionary) -> void:
 	if ret == "-":
 		header = header.replace(" -> -:", ":")   # an imported function written without a return type stays without one
 	_static_fn = bool(g.get("static", false))
+	_name_beats()
 	var written := _block(fname, header, entry, "then")
 	_static_fn = false
 	if not written:
@@ -1546,7 +1560,7 @@ func _find_inline_lambdas() -> void:
 		return
 	for g in bp.graphs:
 		if String(g.kind) == "function" and g.has("lambda") and not _no_inline.has(String(g.name)) and g.get("pre", []).is_empty() \
-				and int(g.lambda) >= 0 and int(g.lambda) <= g.inputs.size():
+				and int(g.lambda) >= 0 and int(g.lambda) <= g.inputs.size() and not _has_beat(g):
 			_lam_graphs[String(g.name)] = g
 	if _lam_graphs.is_empty():
 		return
@@ -1709,7 +1723,7 @@ func _inline_lambda(lg: Dictionary, outer: Array, at: Array, scope: Dictionary) 
 		visible[o] = true
 	# compile the lambda's graph in place of the code around it
 	var saved := [_g, _gid, _nodes, _inw, _outw, _desc, _out, _entry_id, _stmts, _path, _in_function, _loop, _origin, _inline,
-		_headers, _active, _lam, _chain_from, _rename, _depth]
+		_headers, _active, _lam, _chain_from, _rename, _depth, _beats, _held, _exec_node]
 	_visible.append(visible)
 	var saved_carry := _carry   # (the comments waiting for the line around the lambda wait for it still)
 	_carry = {"above": [], "tail": ""}
@@ -1768,6 +1782,9 @@ func _inline_lambda(lg: Dictionary, outer: Array, at: Array, scope: Dictionary) 
 	_chain_from = saved[17]
 	_rename = saved[18]
 	_depth = saved[19]
+	_beats = saved[20]
+	_held = saved[21]
+	_exec_node = saved[22]
 	var exprs: Dictionary = pin_exprs.get(_cur_block, {})
 	var prefix := "%d:" % gid
 	var why := "it has no entry node" if entry.is_empty() else ""
@@ -1862,7 +1879,7 @@ func _function_body(g: Dictionary, entry: Dictionary, lines: Array) -> Array:
 		var written := String(l.get("hint", ""))   # a type of the imported script that has no pin type (an enum, an inner class)
 		if bool(l.get("untyped", false)):
 			h = ""   # written without a type in the imported script: it holds whatever it is given, as it did there
-		if _declare_in_place(b.lines, T.ident(String(l.name)), written if written != "" else h, bool(l.get("infer", false))):
+		if _declare_in_place(b.lines, T.ident(String(l.name)), written if written != "" else h, bool(l.get("infer", false)), not _beats.is_empty()):
 			continue
 		if written != "":
 			pre.append([1, "var %s: %s" % [T.ident(String(l.name)), written], _gid, int(entry.id)])
@@ -1925,6 +1942,183 @@ func _ends_in_return(lines: Array, first: int, end: int, indent: int) -> bool:
 	return false
 
 
+# ---------------------------------------------------------------- beats
+# BEATS. A template can say `beat: true`. A function graph with such a node is written in beat form: a loop around a
+# `match` with one arm per beat, where a wire that reaches a beat says which one runs next instead of copying what
+# follows it. So paths that meet again cost nothing, a wire back to an earlier beat is an ordinary jump, and the
+# function can be started at any beat by name:
+#
+#   func play(start_beat: String = "") -> void:
+#       var __beat: String = start_beat if start_beat != "" else "start"
+#       while __beat != "":
+#           var __at: String = __beat
+#           __beat = ""
+#           match __at:
+#               "start":
+#                   __beat = "n2"
+#               "n2":
+#                   await say("n2", "Hello")
+#               _:
+#                   push_error("There is no beat named '%s' here" % __at)
+#
+# An arm holds the beat's node and everything after it up to the next beats. __beat is emptied before the arm runs, so
+# an arm that sets nothing ends the function. A beat is called "n<node id>" unless its author named it (`p.beat`);
+# a named beat is written even when no wire leads to it. "start" is what follows the function's entry.
+# The jump is made when the arm is over, so a beat can't be reached from where more of the arm would still run: a
+# loop's body, or a Sequence pin with another after it (_held).
+# A value read in another beat than the one that made it is kept in a member (see _want).
+# The lines of the loop itself belong to no node; the line that jumps belongs to the node the wire comes from.
+
+const BEAT_START := "start"
+const BEAT_INPUT := "start_beat"   # a String input of the function with this name says where it starts
+const BEAT_VARS := ["__beat", "__at", "__beat_from"]
+const FROM_BEAT := -1              # _chain_from at the top of an arm: the node before it is known only when it runs
+var beat_graphs: Dictionary = {}   # graph id -> true: the functions written in beat form (read by SCSync.reimport)
+var _beats: Dictionary = {}        # while such a function is written: beat node id -> its name ({}: not beat form)
+var _beat_named: Dictionary = {}   # ... the ones their author named
+var _beat_open := 0                # ... the beat whose arm is about to be written
+var _beat_todo: Array = []         # ... the beats a jump has been written to, in that order
+var _held: Array = []              # ... the loops and Sequences whose body or earlier pin is being written
+
+
+## Names the beats of the graph that is loaded.
+func _name_beats() -> void:
+	_beats = {}
+	_beat_named = {}
+	var taken := {}
+	var numbered := RegEx.create_from_string("^n\\d+$")
+	for n in _g.nodes:
+		if not R.is_beat(n):
+			continue
+		var id := int(n.id)
+		var name := String(n.p.get("beat", "")).strip_edges()
+		if name == "":
+			_beats[id] = "n%d" % id
+			continue
+		if name == BEAT_START or numbered.search(name) != null:
+			_err(_gid, id, "'%s' can't be the name of a beat: Schematic uses \"start\", and names like \"n12\", for its own" % name)
+		elif taken.has(name):
+			if _origin.has(id) and _origin.has(int(taken[name])):
+				_err(_gid, id, "The beat '%s' is inside a macro that is used more than once here, so two beats would have that name. Clear its name in the macro" % name)
+			else:
+				_err(_gid, id, "Another beat in this function is already named '%s'" % name)
+		else:
+			taken[name] = id
+		_beats[id] = name
+		_beat_named[id] = true
+	if _beats.is_empty():
+		return
+	beat_graphs[_gid] = true
+	for own in _g.locals + _g.inputs.map(func(i): return {"name": i[0]}):
+		if T.ident(String(own.name)) in BEAT_VARS:
+			_err(_gid, 0, "'%s' is a name Schematic uses in a function with beats. Rename it" % own.name)
+
+
+## True when a graph, or a macro it uses, has a node that starts a beat.
+func _has_beat(g: Dictionary, seen := {}) -> bool:
+	for n in g.get("nodes", []):
+		if R.is_beat(n):
+			return true
+		if String(n.kind) == "macro":
+			var key := "%s|%s" % [n.p.get("lib", ""), n.p.get("name", "")]
+			if not seen.has(key):
+				seen[key] = true
+				if _has_beat(R.macro_graph(bp, n.p), seen):
+					return true
+	return false
+
+
+func _beat_text(name: String) -> String:
+	return "\"%s\"" % name.c_escape()
+
+
+func _traced() -> bool:
+	return bool(bp.get("trace", false)) and not _lib and not _static_fn
+
+
+## Writes the body of a function in beat form. `tgt` is what the entry's exec pin leads to.
+func _beat_loop(entry: Dictionary, tgt: Array) -> void:
+	var first := _beat_text(BEAT_START)
+	for inp in _g.inputs:
+		if String(inp[0]) == BEAT_INPUT:
+			if String(inp[1]) == "String":
+				first = "%s if %s != \"\" else %s" % [BEAT_INPUT, BEAT_INPUT, first]
+			else:
+				_err(_gid, int(entry.id), "The input '%s' says which beat to start at, so it must be a String" % BEAT_INPUT)
+	_line(1, "var __beat: String = " + first, 0)
+	if _traced():
+		_line(1, "var __beat_from: int = 0", 0)
+	_line(1, "while __beat != \"\":", 0)
+	_line(2, "var __at: String = __beat", 0)
+	_line(2, "__beat = \"\"", 0)
+	_line(2, "match __at:", 0)
+	_beat_todo = []
+	_beat_arm(BEAT_START, tgt, int(entry.id))
+	var written := {}
+	var named := _beat_named.keys()
+	while not (_beat_todo.is_empty() and named.is_empty()):
+		# (the named beats no wire leads to come last)
+		var id := int(_beat_todo.pop_front() if not _beat_todo.is_empty() else named.pop_front())
+		if written.has(id):
+			continue
+		written[id] = true
+		_beat_open = id
+		_beat_arm(String(_beats[id]), [id, "exec"], FROM_BEAT)
+	_line(3, "_:", 0)
+	_line(4, "push_error(\"There is no beat named '%s' here\" % __at)", 0)   # (a function renamed in the code keeps its lines)
+
+
+func _beat_arm(name: String, tgt: Array, from: int) -> void:
+	_line(3, _beat_text(name) + ":", 0)
+	var at := _out.size()
+	_headers = {}
+	if int(tgt[0]) == _beat_open or not _beats.has(int(tgt[0])):
+		_mark_headers(int(tgt[0]), String(tgt[1]), {}, {})
+	_chain_from = from
+	_chain(int(tgt[0]), String(tgt[1]), 4, {})
+	_beat_open = 0
+	_flush_carry()
+	if _out.size() == at:
+		_line(4, "pass", 0)
+
+
+## Writes the jump to beat `nid`, reached from node `from`.
+func _beat_jump(nid: int, from: int, ind: int) -> void:
+	if not _held.is_empty():
+		var holder: Dictionary = _nodes[int(_held[-1])]
+		var what := "'%s' starts a beat, so it can't be reached from " % _title(_nodes[nid])
+		if holder.kind == "sequence":
+			_err(_gid, nid, what + "a Sequence pin that has another after it: the pins after it would run first. Connect it to the last pin")
+		else:
+			_err(_gid, nid, what + "the body of '%s': the loop would finish first. Connect it to the loop's Completed pin, or make the loop by wiring back to an earlier beat" % _title(holder))
+	if _traced():
+		_line(ind, "__beat_from = %d" % int(_origin.get(from, from)), from)
+	_line(ind, "__beat = " + _beat_text(String(_beats[nid])), from)
+	_beat_todo.append(nid)
+
+
+## Warns when a value kept from an earlier beat is read on a path that a named beat can start without it.
+func _beat_value(src: Dictionary, consumer: int) -> void:
+	for start in _beat_named:
+		if int(start) == int(src.id):
+			continue
+		var seen := {int(start): true}
+		var todo := [int(start)]
+		while not todo.is_empty():
+			var nid: int = todo.pop_back()
+			if nid == _exec_node:
+				_err(_gid, consumer, "The value from '%s' is empty here when this function is started at the beat '%s': '%s' has not run then. Keep it in a variable that is saved and loaded instead"
+					% [_title(src), _beats[start], _title(src)], true)
+				return
+			for pin in _d(_nodes[nid]).outs:
+				if pin.type != "exec":
+					continue
+				for to in _outw.get("%d:%s" % [nid, pin.id], []):
+					if _nodes.has(int(to[0])) and int(to[0]) != int(src.id) and not seen.has(int(to[0])):
+						seen[int(to[0])] = true
+						todo.append(int(to[0]))
+
+
 # ---------------------------------------------------------------- exec flow
 
 ## (Both walks below keep their own stack, so a chain of thousands of steps does not overflow the engine's.)
@@ -1948,7 +2142,7 @@ func _latent_reach(start: int) -> bool:
 
 
 ## Finds exec entry points that some wire loops back to (they become `while` loops): a depth-first walk, in the
-## order of the node's exec outputs and their wires.
+## order of the node's exec outputs and their wires. (A wire to a beat is a jump, so the walk ends there.)
 func _mark_headers(nid: int, pin: String, stack: Dictionary, done: Dictionary) -> void:
 	var frames := [[nid, pin, null, 0, ""]]   # [node, pin, targets (null: not entered yet), next target, key]
 	while not frames.is_empty():
@@ -1980,7 +2174,8 @@ func _mark_headers(nid: int, pin: String, stack: Dictionary, done: Dictionary) -
 		if int(f[3]) < f[2].size():
 			var tgt: Array = f[2][int(f[3])]
 			f[3] = int(f[3]) + 1
-			frames.append([int(tgt[0]), String(tgt[1]), null, 0, ""])
+			if not _beats.has(int(tgt[0])):
+				frames.append([int(tgt[0]), String(tgt[1]), null, 0, ""])
 			continue
 		stack.erase(f[4])
 		done[f[4]] = true
@@ -1998,6 +2193,11 @@ func _chain(nid: int, pin: String, ind: int, scope: Dictionary) -> bool:
 	var from := _chain_from
 	_chain_from = 0
 	while nid != -1 and _nodes.has(nid):
+		if _beats.has(nid) and nid != _beat_open:
+			_beat_jump(nid, from, ind)
+			break
+		_beat_open = 0
+		_exec_node = nid
 		var key := "%d:%s" % [nid, pin]
 		if _path.has(key):
 			if _active.has(key) and int(_active[key]) == _lam:
@@ -2082,7 +2282,9 @@ func _chain(nid: int, pin: String, ind: int, scope: Dictionary) -> bool:
 					watch = ", {%s}" % ", ".join(parts)
 			# and the node execution came from, so the editor can light the wire that was followed
 			var came := int(_origin.get(from, from))
-			if came != 0 and came != int(_origin.get(nid, nid)):
+			if from == FROM_BEAT:
+				watch = (watch if watch != "" else ", {}") + ", __beat_from"
+			elif came != 0 and came != int(_origin.get(nid, nid)):
 				watch = (watch if watch != "" else ", {}") + ", %d" % came
 			var trace_line := "__sc_trace(%d, %d%s)" % [_gid, int(_origin.get(nid, nid)), watch]
 			if _arm_traces.has(nid):
@@ -2182,6 +2384,7 @@ func _sub_detached(nid: int, out_pin: String, ind: int, scope: Dictionary, own_b
 	var tgt := _follow(nid, out_pin)
 	# A node marked `wait` runs its pins in order and waits for each, as GDScript does.
 	var waits := bool(_nodes[nid].p.get("wait", false)) if _nodes.has(nid) else false
+	_held.append(nid)
 	if tgt[0] != -1 and not waits and _latent_reach(tgt[0]):
 		var saved := _loop
 		_loop = 0
@@ -2198,6 +2401,7 @@ func _sub_detached(nid: int, out_pin: String, ind: int, scope: Dictionary, own_b
 	else:
 		_chain_from = nid
 		_chain(tgt[0], tgt[1], ind, scope)
+	_held.pop_back()
 
 
 func _decl(name: String, type: String, expr: String, ind: int, nid: int, scope: Dictionary) -> void:
@@ -3054,6 +3258,10 @@ func _loop_var(n: Dictionary, numbered: String, scope: Dictionary) -> String:
 func _scoped(name: String, src: Dictionary, scope: Dictionary, consumer: int) -> String:
 	var hk := "%d:%s" % [_gid, name]
 	if _hoist.has(hk):
+		if not _beats.is_empty() and not scope.has(name):
+			_beat_value(src, consumer)
+			if _static_fn and not _lib:
+				_err(_gid, consumer, "The value from '%s' was made in an earlier beat, and a static function has nowhere to keep it. Turn Static off for this function" % _title(src))
 		return "__%s_g%d" % [name, _gid]
 	if not scope.has(name):
 		var is_loop_var := name.begins_with("i_") or name.begins_with("item_") or name.begins_with("idx_") or name.begins_with("key_")
@@ -3318,6 +3526,8 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 
 func _tpl_subs(n: Dictionary, t: Dictionary, scope: Dictionary) -> Dictionary:
 	var subs := {"id": str(int(n.id))}   # {id} makes a name unique to this node
+	if t.get("beat", false):
+		subs["beat"] = _beat_text(String(_beats.get(int(n.id), "n%d" % int(n.id))))
 	for pi in _whole_ins(n):
 		if pi.type != "exec":
 			subs[pi.id] = _in(n, pi.id, scope)
@@ -3346,7 +3556,7 @@ func _feeds_next_step(n: Dictionary) -> bool:
 	if wired.size() != 1 or _hoist.has("%d:%s" % [_gid, _ovar(n)]):
 		return false
 	var next := _follow(id, "then")
-	return int(next[0]) == int(wired[0][0]) and String(next[1]) == "exec"
+	return int(next[0]) == int(wired[0][0]) and String(next[1]) == "exec" and not _beats.has(int(next[0]))
 
 
 func _feeds_next_store(n: Dictionary, d: Dictionary) -> bool:

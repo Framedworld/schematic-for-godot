@@ -18,13 +18,14 @@ var pause_id := 0
 var frames: Array = []        # [[file, line, function, member count], ...], innermost first
 var frame := 0
 var stepping: Dictionary = {} # {cmd, path, g, n, line, depth, count} while a node step is under way
+var _run_to: Array = []       # [file, line]: a breakpoint set for one step only (see _step_target)
 var steps_sent := 0           # debugger steps sent by the last node step (for the tests)
 var watches: Array = []       # [{label, expr}] or [{label, path, key, pin}]
 
 var _attached: Dictionary = {}    # session id -> true once the game has loaded the probe
 var _goto_seen := -1              # pause whose first "go to line" has been handled
 var _swallow := -1                # pause the editor should not show (a step is passing through it)
-var _queued: Array = []           # [pause, command, line]: the step to send once Godot has asked its own questions
+var _queued: Array = []           # [pause, command, file, line]: the step to send once Godot has asked its own questions
 var _self_sent: Array = [-1, -1]  # [pause, frame] whose `self` the game is holding for the next values request
 var _req := 0
 var _pending: Dictionary = {}     # the values request that is out: {id, frame, items}
@@ -109,6 +110,7 @@ func session_stopped(id: int) -> void:
 
 
 func _reset() -> void:
+	_drop_run_to()
 	paused = false
 	stepping = {}
 	frames = []
@@ -121,6 +123,7 @@ func _reset() -> void:
 
 func breaked(id: int, can_debug: bool) -> void:
 	session_id = id
+	_drop_run_to()
 	pause_id += 1
 	paused = true
 	frames = []
@@ -146,7 +149,8 @@ func resumed(id: int) -> void:
 		var mine := pause_id
 		get_tree().create_timer(0.3).timeout.connect(func():
 			if not paused and pause_id == mine:
-				stepping = {}
+				if not stepping.has("until"):   # (that step ends when what it waits for is over)
+					stepping = {}
 				_after_resume())
 
 
@@ -183,7 +187,7 @@ func goto(path: String, line: int) -> bool:
 	if not stepping.is_empty():
 		var cmd := _after_step(path, line, -1)
 		if cmd != "":
-			_step_on(cmd, line)
+			_step_on(cmd, path, line)
 			return false
 		stepping = {}
 	frames = [[path, line, "", 0]]
@@ -219,7 +223,7 @@ func got_frames(id: int, data: Array) -> void:
 			# out after those requests (they are sent when the panel shows the line, which is what calls goto),
 			# or the answers would arrive during the next stop and be reported as errors.
 			_swallow = pause_id
-			_queued = [pause_id, cmd, int(frames[0][1])]
+			_queued = [pause_id, cmd, String(frames[0][0]), int(frames[0][1])]
 			var mine := pause_id
 			get_tree().create_timer(0.25).timeout.connect(func(): _send_queued(mine))
 			return
@@ -276,22 +280,82 @@ func step(cmd: String) -> void:
 		"n": int(where[1]) if where.size() == 2 else -1, "line": int(top[1]),
 		"depth": frames.size() if _attached.has(session_id) else -1, "count": 0}
 	steps_sent = 0
-	_step_on(cmd, int(top[1]))
+	_step_on(cmd, String(top[0]), int(top[1]))
 
 
-func _step_on(cmd: String, line: int) -> void:
+func _step_on(cmd: String, path: String, line: int) -> void:
 	stepping["count"] = int(stepping.get("count", 0)) + 1
 	stepping["line"] = line
 	steps_sent += 1
+	stepping.erase("until")
+	var to := _step_target(cmd, path, line)
+	if to != -1 and _run_until(path, to):
+		stepping["until"] = [path, to]
+		cmd = "continue"
+	elif cmd == "step" and _script_lines(path).size() >= line and _script_lines(path)[line - 1].strip_edges().begins_with("__sc_trace("):
+		cmd = "next"   # (not into Schematic's own function for Show Flow)
 	_send.call_deferred(cmd, [])
 
 
+## In a function with beats (BEATS in core/sc_compiler.gd), the line a step from `line` stops at next when that is not
+## simply the next one, or -1: a jump stops in the beat it names (Godot would stop at every beat it compares the name
+## with on the way), and a line that waits stops at the line after it, however long the wait is (Godot's own step ends
+## when the function gives way).
+func _step_target(cmd: String, path: String, line: int) -> int:
+	var info: Dictionary = editor.debug_info(path)
+	var lines := _script_lines(path)
+	if cmd == "out" or info.is_empty() or line < 1 or line >= lines.size():
+		return -1
+	for b in info.blocks:
+		if line < int(b[0]) or line > int(b[1]):
+			continue
+		var body := lines.slice(int(b[0]) - 1, int(b[1]))
+		if not body.has("\t\tmatch __at:"):
+			return -1
+		var text := lines[line - 1]
+		if text.strip_edges().begins_with("__beat = \"") and text.ends_with("\"") and not text.ends_with("= \"\""):
+			var arm := body.find("\t\t\t%s:" % text.strip_edges().trim_prefix("__beat = "))
+			while arm != -1 and arm + 1 < body.size():
+				arm += 1
+				if not body[arm].strip_edges().begins_with("#"):
+					return int(b[0]) + arm
+		elif cmd == "next" and text.contains("await ") and line < int(b[1]) and _indent(lines[line]) == _indent(text):
+			return line + 1
+		return -1
+	return -1
+
+
+func _indent(text: String) -> int:
+	return text.length() - text.lstrip("\t").length()
+
+
+## Sets a breakpoint for the step that is about to be sent, unless there is one already. False without a game.
+func _run_until(path: String, line: int) -> bool:
+	var s: EditorDebuggerSession = plugin_debugger.get_session(session_id) if plugin_debugger != null else null
+	if s == null or not s.is_active():
+		return false
+	var at := "%s:%d" % [path, line]
+	if not editor.breakpoint_lines().has(at) and not EditorInterface.get_script_editor().get_breakpoints().has(at):
+		_run_to = [path, line]
+		s.set_breakpoint(path, line, true)
+	return true
+
+
+func _drop_run_to() -> void:
+	if _run_to.is_empty():
+		return
+	var s: EditorDebuggerSession = plugin_debugger.get_session(session_id) if plugin_debugger != null else null
+	if s != null and s.is_active():
+		s.set_breakpoint(String(_run_to[0]), int(_run_to[1]), false)
+	_run_to = []
+
+
 func _send_queued(for_pause: int) -> void:
-	if _queued.size() == 3 and int(_queued[0]) == for_pause:
+	if _queued.size() == 4 and int(_queued[0]) == for_pause:
 		var q := _queued
 		_queued = []
 		if paused and pause_id == for_pause and not stepping.is_empty():
-			_step_on(String(q[1]), int(q[2]))
+			_step_on(String(q[1]), String(q[2]), int(q[3]))
 
 
 ## Decides what a step that has just stopped at (path, line) does next: "" to stay here, or the debugger
@@ -303,6 +367,11 @@ func _after_step(path: String, line: int, depth: int) -> String:
 	var info: Dictionary = editor.debug_info(path)
 	if info.is_empty():
 		return ""   # a script written by hand: show it
+	if stepping.has("until"):
+		if stepping.until != [path, line]:
+			return ""   # another breakpoint came first
+		if depth != -1:
+			stepping["depth"] = depth   # (after a wait the function is run by what it waited for, not by its caller)
 	var start_depth := int(stepping.depth)
 	var known := depth != -1 and start_depth != -1
 	var where: Array = info.map.get(line, [])
@@ -414,12 +483,17 @@ func _frame_has_self(f: Array) -> bool:
 	return _line_has_self(String(f[0]), int(f[1]))
 
 
+## The lines of a script, as the running game has it.
+func _script_lines(path: String) -> PackedStringArray:
+	if not _files.has(path):
+		_files[path] = FileAccess.get_file_as_string(path).split("\n") if FileAccess.file_exists(path) else PackedStringArray()
+	return _files[path]
+
+
 ## The same question answered from the script's text: the line is in a function of the script's own class
 ## that is not static, and no lambda starts between the function's first line and this one.
 func _line_has_self(path: String, line: int) -> bool:
-	if not _files.has(path):
-		_files[path] = FileAccess.get_file_as_string(path).split("\n") if FileAccess.file_exists(path) else PackedStringArray()
-	var lines: PackedStringArray = _files[path]
+	var lines := _script_lines(path)
 	if line < 1 or line > lines.size():
 		return false
 	for i in range(line - 1, -1, -1):

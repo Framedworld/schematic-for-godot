@@ -658,7 +658,42 @@ func test_refusals() -> void:
 	refused("input action function edited", demo, apply_edits("input action", dcode, [["\t\tspin_speed = (spin_speed / 4.0)", "\t\tspin_speed = (spin_speed / 5.0)"]]), "Input Action")
 	var b := base()
 	refused("syntax error", b.bp, apply_edits("syntax", b.code, [["\tcount += 1\n\tprint(LIMIT)", "\tcount += \n\tprint(LIMIT)"]]), "does not load")
+	test_beat_refusals()
 	refused("state member edited", demo, apply_edits("state member", dcode, [["var __delay_1_5: bool = false", "var __delay_1_5: bool = true"]]), "written by Schematic")
+
+
+## A function whose nodes start beats (see BEATS in core/sc_compiler.gd) can't be rebuilt from code; the rest of the
+## file still can, and the function can be renamed or deleted there.
+func test_beat_refusals() -> void:
+	var bp := Model.new_schematic("Node", "")
+	bp.graphs[0].nodes.clear()
+	bp.graphs[0].wires.clear()
+	var other := Model.new_graph(bp, "other", "function")
+	var one := Model.add_node(other, "code", Vector2.ZERO, {"code": "print(\"one\")", "ins": []})
+	other.wires.append([other.nodes[0].id, "then", one.id, "exec"])
+	var play := Model.new_graph(bp, "play", "function")
+	play.inputs = [["start_beat", "String", "\"\""]]
+	var from: int = play.nodes[0].id
+	for text in ["hello", "bye"]:
+		var n := Model.add_node(play, "tpl", Vector2.ZERO, {"t": {"title": "Say", "beat": true, "ins": [], "outs": [], "lines": ["print({beat}, \"%s\")" % text]}})
+		play.wires.append([from, "then", n.id, "exec"])
+		from = n.id
+	var code := compiled(bp)
+	check("a function with beats is in the code", code.contains("while __beat != \"\":"), code)
+	var none := sync.reimport(bp, code)
+	check("  nothing edited: nothing refused, nothing changed", none.ok and none.bp == bp, reasons(none))
+	var file := apply_edits("a line of a beat", code, [["\"hello\"", "\"hi\""]])
+	refused("a line of a beat edited", bp, file, "func play (line ")
+	refused("  it says why", bp, file, "nodes that start beats")
+	refused("a jump edited", bp, apply_edits("a jump", code, [["__beat = \"n3\"", "__beat = \"n4\""]]), "nodes that start beats")
+	refused("the loop taken out", bp, apply_edits("the loop", code, [["\twhile __beat != \"\":\n", "\tif true:\n"]]), "nodes that start beats")
+	refused("a comment written into a beat", bp, apply_edits("a comment", code, [["\t\t\t\tprint(\"n3\"", "\t\t\t\t# first\n\t\t\t\tprint(\"n3\""]]), "nodes that start beats")
+	var r := sync.reimport(bp, apply_edits("the function next to it", code, [["\"one\"", "\"two\""]]))
+	check("the function next to it can be edited", r.ok and compiled(r.bp).contains("\"two\"") and Model.graph_named(r.bp, "play") == play, reasons(r))
+	r = sync.reimport(bp, apply_edits("renamed", code, [["func play(", "func perform("]]))
+	check("the function can be renamed", r.ok and Model.graph_named(r.bp, "perform").get("nodes", []) == play.nodes, reasons(r))
+	r = sync.reimport(bp, code.substr(0, code.find("func play(")))
+	check("and deleted", r.ok and Model.graph_named(r.bp, "play").is_empty(), reasons(r))
 
 
 # ================================================================ 8. comments

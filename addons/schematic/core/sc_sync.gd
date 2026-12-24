@@ -1445,6 +1445,9 @@ func reimport(bp: Dictionary, file_code: String, opts := {}) -> Dictionary:
 			if not ek in ["fn_entry", "event", "custom_event"]:
 				_refuse(rep, line, nm, "func %s (%s) comes from a %s node, which can't be rebuilt from code" % [nm, where, ek])
 				continue
+		if t.action == "rebuild" and cand_c.beat_graphs.has(int(en.gid)):
+			_refuse(rep, line, nm, "func %s (%s) is written from nodes that start beats: Schematic makes its loop from the wires between them, and rebuilt from code it would no longer have those nodes. Make this change in the graph instead, or undo the edit" % [nm, where])
+			continue
 		if t.action != "remove":
 			var used := _reserved_used(fb, nm, reserved)
 			if used != "":
