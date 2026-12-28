@@ -172,6 +172,8 @@ other projects and are not in the repository.
    that knocks a tower down. One schematic on the scene's root runs all of it, one frame of the graph per part.
    Open `SC_Machine.gd`, turn on Show Flow and Values, and play the scene to watch each part light up as it runs
    ([video](docs/video/schematic_machine.mp4)).
+9. `demo/dialogue/cafe.tscn` is a short talk made with Say and Choice ([picture](docs/images/dialogue_demo.png)): the
+   answers meet again in one last line, and one of them is only offered the second time you talk. Keyboard or mouse.
 
 ### Editor
 
@@ -367,6 +369,7 @@ godot --headless --path . --script res://tests/test_hardening.gd   # damaged or 
 godot --headless --path . --script res://tests/test_generated.gd   # what the generated code does when it runs: Timelines, split pins, name clashes, event names
 godot --headless --path . --script res://tests/test_beats.gd       # functions whose nodes start beats: jumps, hubs, named starts, long branching
 godot --headless --path . --script res://tests/test_dialogue.gd    # Say and Choice: the code, every way through, 400 random conversations, code back to nodes
+godot --headless --path . --script res://tests/test_dialogue_demo.gd # plays demo/dialogue through every answer, with keys and with the mouse
 godot --headless --path . --script res://tests/test_typed.gd       # generated code writes a type wherever the graph knows it
 godot --headless --path . --script res://tests/test_tools.gd       # the command line tools: convert, re-import and import from Orchestrator
 godot --headless --path . --script res://tests/stress_convert.gd -- <folder of scripts>   # converts any scripts and checks the result (reads only)
