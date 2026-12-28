@@ -11,7 +11,7 @@ const Compiler := preload("res://addons/schematic/core/sc_compiler.gd")
 const BPNode := preload("res://addons/schematic/editor/sc_graph_node.gd")
 
 const QUICK_KEYS := {KEY_B: ["branch", {}], KEY_S: ["sequence", {"n": 2}], KEY_D: ["delay", {}], KEY_F: ["for_each", {}],
-	KEY_G: ["gate", {}], KEY_O: ["do_once", {}], KEY_N: ["is_valid", {}], KEY_P: ["print", {}]}
+	KEY_G: ["gate", {}], KEY_O: ["do_once", {}], KEY_N: ["is_valid", {}], KEY_P: ["print", {"screen": true}]}
 
 static var clipboard: Dictionary = {}
 

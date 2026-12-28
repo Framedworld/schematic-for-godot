@@ -64,6 +64,10 @@ right-click a node and watch one of its pins.
 The Call Stack lists the functions that are running and the node each is at. Click one to see its graph and its
 values.
 
+**Print String** shows its text on the game window for a few seconds, as in Unreal, and in the Output panel. The code
+for it is in the generated script, so it works without the plugin too, and a release export leaves the window alone.
+Untick Print to Screen in Details to print to the Output panel only.
+
 ## Watch it run
 
 ![Exec wires lit up with moving dots while the game runs](docs/images/live_flow.gif)

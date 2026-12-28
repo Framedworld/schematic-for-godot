@@ -4193,6 +4193,13 @@ func _node_details(g: Dictionary, n: Dictionary) -> void:
 			_cat_add(W.make_param_list(p.get("params", []), func(list: Array):
 				mutate("Edit Event Inputs", func(): p["params"] = list)
 				_refresh_details()))
+		"print":
+			_row("Print to Screen", _check_box(bool(p.get("screen", false)), func(on):
+				mutate("Toggle Print to Screen", func():
+					if on:
+						p["screen"] = true
+					else:
+						p.erase("screen"))), "On: the text also shows on the game window for a few seconds (not in a release export). Off: it goes to the Output panel only.")
 		"call_self", "call", "dyn_call":
 			if _can_wait(n):
 				_row("Wait Until Done", _check_box(bool(p.get("await", false)), func(on):

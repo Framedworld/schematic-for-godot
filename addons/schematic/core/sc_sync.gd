@@ -1739,8 +1739,8 @@ func _entries(blocks: Array, comp: Object) -> Dictionary:
 func _reserved(gb: Array, entries: Dictionary) -> Dictionary:
 	var out := {}
 	for b in gb:
-		if String(b.name) == R.DIALOGUE_BOX:
-			continue   # (the converter reads the lines that call it back as Say and Choice nodes)
+		if String(b.name) in [R.DIALOGUE_BOX, "__sc_print"]:
+			continue   # (the converter reads the lines that call them back as Say, Choice and Print String nodes)
 		if String(b.owner) == "compiler" and String(b.name) != "" and String(b.kind) in ["func", "var"]:
 			out[String(b.name)] = "which Schematic writes for itself (%s)" % _compiler_what(String(b.kind), String(b.name))
 	for nm in entries:

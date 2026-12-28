@@ -3503,6 +3503,10 @@ func _call(e: Dictionary, depth: int, want: bool) -> Dictionary:
 				return {}
 			return _finish(_data("ctor", {"type": nm, "i": ci}, depth), args, depth, {}, want, true)
 		match nm:
+			"__sc_print":
+				# (a file read without Schematic's own functions; one that still has them calls it as a function of its own)
+				if args.size() == 1:
+					return _finish(_data("print", {"screen": true}, depth), args, depth, {}, want, false)
 			"load":
 				if args.size() == 1:
 					return _finish(_data("tpl", {"id": "load_sync"}, depth), args, depth, {}, want, true)
