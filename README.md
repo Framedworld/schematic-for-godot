@@ -46,7 +46,7 @@ too: typing `BeginPlay` finds Event Ready.
 ![The New Schematic dialog listing the starters](docs/images/store/gallery/06_starters.webp)
 
 New Schematic offers ready-wired starters beside Empty: 2D and 3D characters, pickups, trigger volumes,
-projectiles, spawners, a health component, a game state and a score HUD, plus function libraries, macro
+projectiles, spawners, a health component, a game state, a score HUD and a dialogue box, plus function libraries, macro
 libraries, data assets and interfaces. `demo/arcade` is a small game made from five of them, unchanged.
 
 ![The player Schematic of the demo game](docs/images/game_schematic.png)
@@ -137,6 +137,9 @@ Schematic is licensed under the [Apache License 2.0](LICENSE.md). You may use, m
 
 To update, replace the `addons/schematic` folder with the new one, then open each Schematic you want to debug
 and save it once (breakpoints follow the line numbers of the saved script).
+
+Coming from 0.5.0 or earlier: a Schematic with a Timeline keeps the code it was saved with. Save it once to get the
+Timeline fixes of 0.6.0 (event keys that fire once, a Timeline that can be started again safely).
 
 Coming from 0.3.3 or earlier: the Data Table class is now called `SchematicDataTable` (it was `DataTable`, a name
 your project may want for itself). Table files open as before. A Schematic that names the class is marked as
@@ -346,7 +349,7 @@ godot --headless --path . --import                                 # once after 
 godot --headless --path . --script res://tests/test_compile.gd
 godot --path . --editor -- --sc-selftest=res://tests/shot.gd        # also shot_input, shot_panels, shot_look, shot_alias, shot_macros, shot_tieins, shot_debug, shot_debugger, shot_interfaces, shot_collapse, shot_starters, shot_libs, shot_import, shot_data, shot_reuse, shot_flow_reroute, shot_edit_converted, shot_kit_missing, shot_public_kit, shot_kit_problems, shot_code_link, shot_code_link_run, shot_drift, shot_reimport, shot_node_comments
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_edits.gd   # renames, undo after a reload, collapse, split pins, saving while typing, the Data Table grid; the results are in tests/out/selftest_edits.log
-godot --headless --path . --editor -- --sc-selftest=res://tests/shot_beats.gd   # breakpoints and stepping across beats
+godot --headless --path . --editor -- --sc-selftest=res://tests/shot_beats.gd   # breakpoints and stepping across beats; it plays a scene, so it needs a display (on a server: xvfb-run)
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_kit_v2.gd  # cards of kit API 2 nodes, and the editor API (docs/KITS.md)
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_dialogue.gd  # cards of Say and Choice, and the Dialogue Box starter on screen
 godot --headless --path . --script res://tests/test_data.gd
@@ -365,6 +368,7 @@ godot --headless --path . --script res://tests/test_generated.gd   # what the ge
 godot --headless --path . --script res://tests/test_beats.gd       # functions whose nodes start beats: jumps, hubs, named starts, long branching
 godot --headless --path . --script res://tests/test_dialogue.gd    # Say and Choice: the code, every way through, 400 random conversations, code back to nodes
 godot --headless --path . --script res://tests/test_typed.gd       # generated code writes a type wherever the graph knows it
+godot --headless --path . --script res://tests/test_tools.gd       # the command line tools: convert, re-import and import from Orchestrator
 godot --headless --path . --script res://tests/stress_convert.gd -- <folder of scripts>   # converts any scripts and checks the result (reads only)
 godot --headless --path . --script res://tests/test_libraries.gd
 godot --headless --path . --script res://tests/test_interfaces.gd
@@ -382,6 +386,10 @@ godot --headless --fixed-fps 60 --path . --script res://tests/test_machine.gd   
 appear in Schematic's action menu, with no dependency on Schematic and no registration call. The format, a worked
 example and what users see when your addon is missing are in [docs/KITS.md](docs/KITS.md). A node whose addon is not
 installed is shown as a red placeholder that keeps every wire, and is a normal node again when the addon is back.
+
+Kit API 2 (Schematic 0.6.0) adds nodes with several execution outputs, groups of pins the user can add to, texts of
+several lines, pins that name a row of a Data Table, header colours and previews. An addon with an editor plugin of
+its own can also open and save Schematics, hear of edits and add toolbar buttons: see *Working with the editor* there.
 
 From a plugin or tool script of your own project you can also register a node directly:
 
