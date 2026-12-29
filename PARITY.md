@@ -80,7 +80,8 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Context-sensitive action menu, drag-off-pin | done | |
 | My Blueprint, Details, Compiler Results, Find in blueprint | done | |
 | Undo/redo, copy/paste/duplicate | done | |
-| Quick-spawn keys (B, S, D, ...), C for comment | done | |
+| Quick-spawn keys (B, S, D, ...), C for comment | done | P is Event Ready, N Do N, M MultiGate, as in Unreal |
+| Right-drag to pan, right-click for the menu | done | |
 | Generated code view | done | (Unreal has no equivalent) |
 | Node breakpoints, pause on node, stack frames and errors jump to node | done | F9 or right-click; uses Godot's debugger, whose panel shows the schematic's variables and locals while paused |
 | Live execution flow | done | Class Settings > Show Flow and Values: nodes light up as they run in the game, and dots run along each exec wire that was followed (the generated trace calls report which node execution came from). A node step at a breakpoint animates the wire it followed too, with no trace calls |
