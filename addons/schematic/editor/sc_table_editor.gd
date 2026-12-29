@@ -61,7 +61,7 @@ func build_ui() -> void:
 	_search.custom_minimum_size = W.sv(Vector2(220, 0))
 	_search.text_changed.connect(func(_t): refresh())
 	bar.add_child(_search)
-	bar.add_child(_button("Close", "Close", "Back to the Schematic editor", func(): close_requested.emit()))
+	bar.add_child(_button("Close", "Close", "Close this table's tab", func(): close_requested.emit()))
 	_tree = Tree.new()
 	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_tree.hide_root = true
@@ -109,6 +109,8 @@ func _button(text: String, icon_name: String, tip: String, action: Callable) -> 
 
 
 func edit(p_table: Resource) -> void:
+	if table != p_table and _search:
+		_search.text = ""   # (what was searched for in another table)
 	table = p_table
 	problems = PackedStringArray()
 	refresh()

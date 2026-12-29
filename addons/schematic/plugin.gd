@@ -14,7 +14,6 @@ const EditorApi := preload("res://addons/schematic/editor/sc_editor_api.gd")
 
 var editor: Editor
 var table_editor: TableEditor
-var _showing_table := false
 var _screen: VBoxContainer
 var _fs_menu: EditorContextMenuPlugin
 var _fs_file_menu: EditorContextMenuPlugin
@@ -74,9 +73,10 @@ func _enter_tree() -> void:
 	table_editor = TableEditor.new()
 	table_editor.plugin = self
 	table_editor.visible = false
-	_screen.add_child(table_editor)
+	editor.add_child(table_editor)
+	editor.table_view = table_editor
 	table_editor.build_ui()
-	table_editor.close_requested.connect(func(): show_table(false))
+	table_editor.close_requested.connect(func(): editor.close_table(table_editor.table))
 	_fs_menu = FsMenu.new()
 	_fs_menu.owner_plugin = self
 	add_context_menu_plugin(EditorContextMenuPlugin.CONTEXT_SLOT_FILESYSTEM_CREATE, _fs_menu)
@@ -369,17 +369,17 @@ func _make_visible(visible: bool) -> void:
 
 func _show_editors(refresh: bool) -> void:
 	if editor:
-		editor.visible = not _showing_table
-		if refresh and editor.visible:
+		if refresh:
 			editor._refresh_components()
 			editor.check_drift_all()
-	if table_editor:
-		table_editor.visible = _showing_table
 
 
 ## Switches the Schematic main screen between the graph editor and the Data Table editor.
 func show_table(on: bool) -> void:
-	_showing_table = on and table_editor != null and table_editor.table != null
+	if on:
+		editor.open_table(table_editor.table)
+	else:
+		editor.hide_table()
 	if _floating:
 		_show_editors(true)
 	else:
@@ -464,7 +464,7 @@ func set_floating(on: bool) -> void:
 			_screen.add_child(_float)
 			_placeholder = _make_placeholder()
 			_screen.add_child(_placeholder)
-		_move_editors(_float.box)
+		_move_editor(_float.box)
 		var maximize := bool(saved.get("max", false))
 		var es := EditorInterface.get_editor_settings()
 		if not saved.has("rect") and es.has_setting("interface/multi_window/maximize_window"):
@@ -485,7 +485,7 @@ func set_floating(on: bool) -> void:
 	else:
 		_save_float_place()
 		_float.close_dialogs()
-		_move_editors(_screen)
+		_move_editor(_screen)
 		_float.hide()
 		_float.unpark()
 		_floating = false
@@ -497,16 +497,11 @@ func set_floating(on: bool) -> void:
 	editor.update_float_button()
 
 
-func _move_editors(to: Node) -> void:
-	var at := 0
-	for c in [editor, table_editor]:
-		if c == null:
-			continue
-		if c.get_parent() != to:
-			c.get_parent().remove_child(c)
-			to.add_child(c)
-		to.move_child(c, at)
-		at += 1
+func _move_editor(to: Node) -> void:
+	if editor.get_parent() != to:
+		editor.get_parent().remove_child(editor)
+		to.add_child(editor)
+	to.move_child(editor, 0)
 
 
 func _make_placeholder() -> Control:
@@ -653,11 +648,9 @@ func _handles(object: Object) -> bool:
 
 func _edit(object: Object) -> void:
 	if is_data_table(object):
-		table_editor.edit(object as Resource)
-		show_table(true)
+		editor.open_table(object as Resource)
 		show_editor.call_deferred()
 	elif object is GDScript and (object as GDScript).resource_path != "":
-		show_table(false)
 		if editor.open_schematic((object as GDScript).resource_path):
 			show_editor.call_deferred()
 
@@ -759,6 +752,6 @@ func _input(event: InputEvent) -> void:
 func _shortcut_input(event: InputEvent) -> void:
 	if _floating and not _float.forwarding:
 		return
-	if editor and editor.is_visible_in_tree() and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F7:
+	if editor and editor.is_visible_in_tree() and editor.table == null and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F7:
 		editor.compile_now()
 		get_viewport().set_input_as_handled()

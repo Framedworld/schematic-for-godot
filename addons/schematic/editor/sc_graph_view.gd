@@ -1481,6 +1481,8 @@ func node_double_clicked(nid: int) -> void:
 				editor.open_member_graph(String(n.p.name))
 		"event_ref":
 			editor.open_member_graph(String(n.p.fn))
+		"table_row" when String(n.p.get("table", "")) != "":
+			editor.open_table_path(String(n.p.table))
 		_:
 			editor.focus_details()
 

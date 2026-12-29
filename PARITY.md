@@ -78,7 +78,8 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Unreal | Status | Notes |
 |---|---|---|
 | Context-sensitive action menu, drag-off-pin | done | |
-| My Blueprint, Details, Compiler Results, Find in blueprint | done | |
+| My Blueprint, Details, Compiler Results, Find in blueprint | done | Members are reordered by dragging, Move Up / Move Down or Alt+Up / Alt+Down. A variable stays below the ones its starting value reads, and an imported one in its export group |
+| Graph tabs | done | Event graphs open with the schematic, functions and macros when double-clicked; tabs close, move and come back. Data Tables have tabs beside the schematics |
 | Undo/redo, copy/paste/duplicate | done | |
 | Quick-spawn keys (B, S, D, ...), C for comment | done | P is Event Ready, N Do N, M MultiGate, as in Unreal |
 | Right-drag to pan, right-click for the menu | done | |
