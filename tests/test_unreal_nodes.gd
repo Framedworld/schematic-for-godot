@@ -55,12 +55,12 @@ func holder(id: String, self_class: String) -> Object:
 
 
 ## Its outputs after one run, with these inputs. `at`: where the object is put.
-func run(id: String, inputs := {}, self_class := "Node3D") -> Dictionary:
+func run(id: String, inputs := {}, self_class := "Node3D", under: Node = null) -> Dictionary:
 	var o := holder(id, self_class)
 	if o == null:
 		return {}
 	if o is Node:
-		current_scene.add_child(o)
+		(under if under != null else current_scene as Node).add_child(o)
 	for k in inputs:
 		o.set("in_" + k, inputs[k])
 	o.call("go")
@@ -131,6 +131,16 @@ func traces() -> void:
 		run("apply_damage", {"target": current_scene})
 		run("apply_damage", {"target": null})
 		check("damage arrives (%s)" % d, target.hurt == 7.0, str(target.hurt))
+		var crowd := []
+		for i in 70:
+			crowd.append(body(three, at * 20, true))
+		await physics_frame
+		await physics_frame
+		check("Sphere Overlap %s finds all of a crowd" % d, run("sphere_overlap_" + d, {"origin": at * 20, "radius": radius}).ret.size() == 70)
+		run("radial_damage_" + d, {"origin": at * 20, "radius": radius, "amount": 1.0})
+		check("Apply Radial Damage %s reaches all of them" % d, crowd.all(func(c): return c.hurt == 1.0))
+		for c in crowd:
+			c.free()
 		var from: Object = holder("set_collision", target.get_class())
 		target.add_sibling(from)
 		target.reparent(from)
@@ -183,6 +193,20 @@ func effects() -> void:
 	while particles_left() > 0 and Time.get_ticks_msec() < until:
 		await process_frame
 	check("all of them are gone afterwards", particles_left() == 0, str(particles_left()))
+
+	# from inside a SubViewport they belong to that one
+	var view := SubViewport.new()
+	view.own_world_3d = true
+	root.add_child(view)
+	var main := current_scene
+	var inner := Node3D.new()
+	view.add_child(inner)
+	for it in [["spawn_effect_3d", {"scene": ps}, "CPUParticles3D"], ["play_sound_3d", {"sound": wav}, "AudioStreamPlayer3D"], ["debug_line", {"seconds": 5.0}, "MeshInstance3D"]]:
+		run(it[0], it[1], "Node3D", inner)
+		await frames(1)
+		check("%s in a SubViewport stays in it" % it[0], view.find_children("*", it[2], true, false).size() == 1)
+	view.free()
+	check("(the scene is still the same)", current_scene == main)
 
 	var mesh := MeshInstance3D.new()
 	mesh.mesh = BoxMesh.new()
