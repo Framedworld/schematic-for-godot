@@ -3646,6 +3646,11 @@ func _place_member(m: Dictionary, target: String, below: bool) -> void:
 		if not clash.is_empty():
 			toast("%s starts from the value of %s, so it has to stay below it." % clash)
 			return
+	if m.kind == "var":
+		var clash := Order.category_clash(home[0], from, to)
+		if not clash.is_empty():
+			toast("%s has no category, so it has to stay above %s, which has one." % clash)
+			return
 	mutate("Move " + String(m.name), func():
 		if m.kind == "var":
 			Order.move_variable(home[0], from, to)
