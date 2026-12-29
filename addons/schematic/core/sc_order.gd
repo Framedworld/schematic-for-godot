@@ -32,7 +32,8 @@ static func category_clash(list: Array, from: int, to: int) -> Array:
 	var category := {}   # name -> category line, of the variables the Inspector shows
 	for v in list:
 		_enter(now, v)
-		if v.get("export", false) or String(_split(v)[1]).contains("@export"):
+		var body := String(_split(v)[1])
+		if (v.get("export", false) or body.contains("@export")) and not body.contains("@export_storage"):
 			category[String(v.name)] = now[0]
 	var after := list.duplicate()
 	move(after, from, to)

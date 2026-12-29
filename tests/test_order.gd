@@ -33,6 +33,7 @@ const CATEGORIES := """extends Node
 
 @export var free := 1
 @export_range(0, 5) var loose := 2
+@export_storage var kept := 7
 var plain := 3
 @export_category("Body (3D)")
 @export_range(0, 5) var speed := 2.0
@@ -125,6 +126,9 @@ func _initialize() -> void:
 				elif places(compiled(moved)) != want:
 					wrong.append([from, to, places(compiled(moved)), compiled(moved)])
 		check("every move that is allowed keeps the places (%d refused of %d)" % [refused, n * (n - 1)], wrong.is_empty() and (refused > 0) == (source == CATEGORIES), wrong.slice(0, 2))
+
+	var names: Array = bp.variables.map(func(v): return String(v.name))
+	check("a variable the Inspector does not show may go anywhere", Order.category_clash(bp.variables, names.find("kept"), names.size() - 1).is_empty())
 
 	var vars := [{"name": "a", "default": "1"}, {"name": "b", "default": "self.a * 2"}, {"name": "c", "default": "\"a\""}, {"name": "d", "default": "x.a"}]
 	check("a variable can't go below one that starts from it", Order.clash(vars, 0, 1) == ["b", "a"], Order.clash(vars, 0, 1))
