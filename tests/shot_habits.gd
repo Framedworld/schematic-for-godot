@@ -127,6 +127,8 @@ func run(p: EditorPlugin) -> void:
 	var went: Vector2 = await right_drag(empty, by)
 	check(went.is_equal_approx(by), "right-drag moves the graph with the mouse", str(went))
 	check(not menu_open(), "and opens no menu when it ends")
+	var g: Dictionary = ed.cur_graph()
+	check(is_equal_approx(float(g.sx), -by.x) and is_equal_approx(float(g.sy), -by.y), "and the graph remembers where it was moved to", str([g.sx, g.sy]))
 	view.scroll_offset = Vector2.ZERO
 	await frames(3)
 	var node := view.get_node("n%d" % int(far.id)) as GraphNode
