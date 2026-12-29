@@ -279,10 +279,11 @@ func build_ui() -> void:
 	_members.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_members.hide_root = true
 	_members.allow_rmb_select = true
+	_members.allow_reselect = true   # (a row stays highlighted while Details shows a node: clicking it must bring it back)
 	_members.item_selected.connect(_on_member_selected)
 	_members.item_activated.connect(_on_member_activated)
 	_members.button_clicked.connect(_on_member_button)
-	_members.item_mouse_selected.connect(_on_member_rmb)
+	_members.item_mouse_selected.connect(_on_member_mouse)
 	_members.gui_input.connect(_on_members_input)
 	_members.set_drag_forwarding(_member_drag, _member_can_drop, _member_drop)
 	mem_box.add_child(_members)
@@ -3550,7 +3551,10 @@ func _on_member_activated() -> void:
 			_view.focus_node.call_deferred(int(m.id))
 
 
-func _on_member_rmb(pos: Vector2, button: int) -> void:
+func _on_member_mouse(pos: Vector2, button: int) -> void:
+	# Not in _on_member_selected: _refresh_members selects rows too, and that must not leave the code view.
+	if button == MOUSE_BUTTON_LEFT:
+		focus_details()
 	if button != MOUSE_BUTTON_RIGHT:
 		return
 	var it := _members.get_selected()
