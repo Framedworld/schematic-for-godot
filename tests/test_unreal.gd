@@ -178,6 +178,26 @@ func spawning() -> void:
 		check("%s: a Spawn Scene saved before still adds a child" % tag, old.last.get_parent() == old)
 		current_scene = null
 		world.free()
+		# the root of the scene spawns something itself
+		var top: Node = made("spawn from the root " + tag, spawner(three), null)
+		top.scene = thing
+		root.add_child(top)
+		top.position = Vector3(10, 0, 0) if three else Vector2(10, 0)
+		current_scene = top
+		top.go()
+		check("%s: the scene's root spawns where it is" % tag, is_equal_approx(top.last.global_position.x, 10.0), str(top.last.global_position))
+		# and something in a SubViewport spawns there
+		var view := SubViewport.new()
+		root.add_child(view)
+		var inside: Node = made("spawn in a viewport " + tag, spawner(three), null)
+		inside.scene = thing
+		view.add_child(inside)
+		inside.position = Vector3(20, 0, 0) if three else Vector2(20, 0)
+		inside.go()
+		check("%s: spawned in a SubViewport it stays in it" % tag, inside.last.get_viewport() == view and inside.last.get_parent() != inside and is_equal_approx(inside.last.global_position.x, 20.0), str(inside.last.get_path()))
+		current_scene = null
+		view.free()
+		top.free()
 	# with a Parent it is attached, as before
 	var bp := spawner(true)
 	var g: Dictionary = bp.graphs[0]
@@ -215,6 +235,28 @@ func copies() -> void:
 			o.a.append(1)
 		check("%s: Set makes a copy" % type, o.b.size() == 0)
 		check("%s: a Set saved before shares it" % type, o.c.size() == 1)
+	# what a function returns can be the list something else keeps
+	for pure in [true, false]:
+		var fb := blank("Node", [["kept", "Array", ""], ["b", "Array", ""]])
+		var fg := Model.new_graph(fb, "items", "function")
+		fg.pure = pure
+		fg.outputs = [["result", "Array"]]
+		var entry: Dictionary = fg.nodes[0]
+		var ends: Dictionary = fg.nodes[1]
+		wire(fg, entry, "then", ends, "exec")
+		wire(fg, add(fg, "var_get", {"name": "kept"}), "value", ends, "r_result")
+		var g: Dictionary = fb.graphs[0]
+		var ask := add(g, "call_self", {"fn": "items"})
+		var into := place(g, "var_set", {"name": "b"})
+		wire(g, event(g, "go"), "then", into if pure else ask, "exec")
+		if not pure:
+			wire(g, ask, "then", into, "exec")
+		wire(g, ask, "r_result", into, "value")
+		var o: Node = made("set from a function", fb)
+		o.kept.append(1)
+		o.go()
+		o.b.append(2)
+		check("Set copies what a %s function returns" % ("pure" if pure else "plain"), o.b.size() == 2 and o.kept.size() == 1, text_of(fb))
 	var plain := blank("Node", [["a", "int", "0"], ["b", "int", "0"], ["list", "Array", ""]])
 	var pg: Dictionary = plain.graphs[0]
 	var set_int := place(pg, "var_set", {"name": "b"})

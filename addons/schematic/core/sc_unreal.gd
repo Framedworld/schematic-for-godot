@@ -65,9 +65,9 @@ static func _actors(out: Dictionary) -> void:
 			"Calls take_damage on every body and area within a radius that has that function.",
 			[["origin", "Origin", v, V3 if dim == "3" else V2], ["radius", "Damage Radius", "float", "5.0" if dim == "3" else "100.0"], ["amount", "Base Damage", "float", "10.0"]],
 			["__sc_radial_damage_%sd({origin}, {radius}, {amount})" % dim],
-			_helper("func __sc_radial_damage_%sd(origin: %s, radius: float, amount: float) -> void:" % [dim, v], _shape_query(dim) + [
+			_helper("func __sc_radial_damage_%sd(origin: %s, radius: float, amount: float) -> void:" % [dim, v], _shape_query(dim) + _all_hits(dim) + [
 				"var done: Array = []",
-				"for hit: Dictionary in get_viewport().find_world_%sd().direct_space_state.intersect_shape(query):" % dim,
+				"for hit in hits:",
 				"\tif not done.has(hit.collider) and hit.collider.has_method(&\"take_damage\"):",
 				"\t\tdone.append(hit.collider)",
 				"\t\thit.collider.call(&\"take_damage\", amount)"]))
@@ -98,6 +98,14 @@ static func _shape_query(dim: String) -> Array:
 	return ["var shape := %s.new()" % ("SphereShape3D" if dim == "3" else "CircleShape2D"), "shape.radius = radius",
 		"var query := PhysicsShapeQueryParameters%sD.new()" % dim, "query.shape = shape",
 		"query.transform.origin = origin", "query.collide_with_areas = true"]
+
+
+## The lines that make `hits`, everything `query` touches. (Godot stops at a number it is given: asked again with a
+## higher one until there is room left.)
+static func _all_hits(dim: String) -> Array:
+	return ["var space := get_viewport().find_world_%sd().direct_space_state" % dim, "var most := 32",
+		"var hits := space.intersect_shape(query, most)",
+		"while hits.size() >= most:", "\tmost *= 2", "\thits = space.intersect_shape(query, most)"]
 
 
 static func _tracing(out: Dictionary) -> void:
@@ -132,8 +140,8 @@ static func _tracing(out: Dictionary) -> void:
 			[["origin", "Position", v, zero], ["radius", "Radius", "float", "5.0" if dim == "3" else "100.0"], ["mask", "Collision Mask", "int", "1"], ["ignore", "Actor to Ignore", "Node", "self"]],
 			"Array[Node]", "__sc_sphere_overlap_%sd({origin}, {radius}, {mask}, {ignore})" % dim,
 			_helper("func __sc_sphere_overlap_%sd(origin: %s, radius: float, mask: int, ignore: Node) -> Array[Node]:" % [dim, v],
-				_shape_query(dim) + ["query.collision_mask = mask"] + ignore + ["var found: Array[Node] = []",
-				"for hit: Dictionary in %s.intersect_shape(query):" % space,
+				_shape_query(dim) + ["query.collision_mask = mask"] + ignore + _all_hits(dim) + ["var found: Array[Node] = []",
+				"for hit in hits:",
 				"\tif not found.has(hit.collider):", "\t\tfound.append(hit.collider)", "return found"]))
 		out["break_hit_%sd" % dim] = {"title": "Break Hit Result (%sD)" % dim, "cat": "Game|Collision", "pure": true, "search": "raycast trace hit actor",
 			"tip": "What a trace found.", "ins": [["hit", "Hit", "Dictionary", ""]],
@@ -171,7 +179,7 @@ static func _tracing(out: Dictionary) -> void:
 		"var drawn := MeshInstance3D.new()",
 		"drawn.mesh = mesh",
 		"drawn.material_override = paint",
-		"get_tree().root.add_child.call_deferred(drawn)",
+		"get_viewport().add_child.call_deferred(drawn)",
 		"get_tree().create_timer(seconds).timeout.connect(drawn.queue_free)"])
 	out["debug_line"] = _do("Draw Debug Line (3D)", "Utilities|Debug", "Draws a line in the world for a while (0 seconds: about one frame).",
 		[["from", "Line Start", "Vector3", V3], ["to", "Line End", "Vector3", "Vector3(0, 1, 0)"], ["color", "Line Color", "Color", "Color(1, 0, 0, 1)"], ["seconds", "Duration", "float", "0.0"]],
@@ -188,7 +196,7 @@ static func _effects(out: Dictionary) -> void:
 		"elif at is Vector2:", "\tplayer.free()", "\tplayer = AudioStreamPlayer2D.new()", "\tplayer.position = at",
 		"player.stream = sound", "player.volume_db = linear_to_db(volume)", "player.autoplay = true",
 		"player.finished.connect(player.queue_free)",
-		"get_tree().root.add_child.call_deferred(player)"])
+		"get_viewport().add_child.call_deferred(player)"])
 	var stream := ["sound", "Sound", "AudioStream", ""]
 	var volume := ["volume", "Volume Multiplier", "float", "1.0"]
 	out["play_sound"] = _do("Play Sound", "Audio", "Plays a sound once, as loud everywhere (Unreal's Play Sound 2D). No player node is needed.",
@@ -208,7 +216,7 @@ static func _effects(out: Dictionary) -> void:
 		"\t\tgoing.erase(particles)",
 		"\t\tif going.is_empty():",
 		"\t\t\tmade.queue_free())",
-		"get_tree().root.add_child.call_deferred(made)"])
+		"get_viewport().add_child.call_deferred(made)"])
 	for dim in ["3", "2"]:
 		out["spawn_effect_%sd" % dim] = _do("Spawn Effect at Location (%sD)" % dim, "Effects",
 			"Plays a scene of particles once at a place, and removes it when they are done.",
@@ -237,12 +245,12 @@ static func _effects(out: Dictionary) -> void:
 	out["view_target"] = _do("Set View Target with Blend (3D)", "Camera", "Makes another camera the current one, gliding over to it first (0 seconds: at once).",
 		[["camera", "New View Target", "Camera3D", ""], ["seconds", "Blend Time", "float", "1.0"]], ["__sc_view_target({camera}, {seconds})"],
 		_helper("func __sc_view_target(to: Camera3D, seconds: float) -> void:", [
-			"var from := get_viewport().get_camera_3d()",
+			"var from := to.get_viewport().get_camera_3d()",
 			"if from == null or from == to or seconds <= 0.0:", "\tto.make_current()", "\treturn",
 			"var start := from.global_transform", "var start_fov := from.fov",
 			"var between := from.duplicate(0) as Camera3D",
 			"for child in between.get_children():", "\tchild.free()",
-			"to.get_tree().root.add_child(between)", "between.global_transform = start", "between.make_current()",
+			"to.get_viewport().add_child(between)", "between.global_transform = start", "between.make_current()",
 			"var glide := func(at: float) -> void:",
 			"\tif is_instance_valid(to):",
 			"\t\tbetween.global_transform = start.interpolate_with(to.global_transform, at)",
