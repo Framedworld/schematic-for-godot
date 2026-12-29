@@ -231,7 +231,7 @@ func main_checks(leave_floating: bool) -> void:
 		plugin.set_floating(false)
 		await wait(0.5)
 	else:
-		check("nothing is made until the editor is first floated", plugin.float_window() == null and plugin._screen.get_child_count() == 2
+		check("nothing is made until the editor is first floated", plugin.float_window() == null and plugin._screen.get_child_count() == 1
 			and base.get_node_or_null("SchematicFocusRest") == null)
 	check("the docked editor has a Make Floating button, on and not pressed", not ed._float_btn.disabled and not ed._float_btn.button_pressed
 		and ed._float_btn.is_visible_in_tree())
@@ -284,7 +284,7 @@ func main_checks(leave_floating: bool) -> void:
 	win.close_requested.emit()
 	await wait(0.8)
 	check("closing the window docks the editor back", not plugin.is_floating() and not win.visible and ed.get_parent() == plugin._screen
-		and ed.get_index() == 0 and plugin.table_editor.get_index() == 1)
+		and ed.get_index() == 0 and plugin.table_editor.get_parent() == ed)
 	check("the Schematic tab shows it again", plugin._screen_visible and ed.is_visible_in_tree() and not plugin._placeholder.visible,
 		"tab %s, holder shown %s, editor shown %s, note shown %s" % [plugin._main_screen, plugin._screen_visible, ed.is_visible_in_tree(), plugin._placeholder.visible])
 	check("the button is back to Make Floating", not ed._float_btn.button_pressed and ed._float_btn.tooltip_text.begins_with("Make Floating"))
