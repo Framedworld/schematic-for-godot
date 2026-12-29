@@ -187,7 +187,7 @@ other projects and are not in the repository.
 | Right-drag / middle-drag | Move around the graph |
 | Play | The play button in the Schematic toolbar compiles, saves the scene and plays it |
 | Drag off a pin | Context-filtered action menu; new node is auto-wired |
-| My Blueprint | **Members** lists graphs, Functions (+ Override), Variables, Event Dispatchers, Local Variables. Drag a row to another place in its section, or use Move Up / Move Down (Alt+Up / Alt+Down), to change the order |
+| My Blueprint | **Members** lists graphs, Functions (+ Override), Variables, Constants, Event Dispatchers, Local Variables. Drag a row to another place in its section, or use Move Up / Move Down (Alt+Up / Alt+Down), to change the order |
 | Graph tabs | A schematic opens with its event graph; double-click a function in Members to give it a tab. Close tabs you are done with (middle-click works too), drag them to reorder them |
 | Components | **Scene nodes** lists the nodes under the schematic's node: drag in for a reference, right-click for signal events |
 | Details | Variable / function / node / class settings |
@@ -370,7 +370,7 @@ that line.
 ```
 godot --headless --path . --import                                 # once after cloning: imports the demos' models and pictures
 godot --headless --path . --script res://tests/test_compile.gd
-godot --path . --editor -- --sc-selftest=res://tests/shot.gd        # also shot_input, shot_panels, shot_look, shot_alias, shot_macros, shot_tieins, shot_debug, shot_debugger, shot_interfaces, shot_collapse, shot_starters, shot_libs, shot_import, shot_data, shot_reuse, shot_flow_reroute, shot_edit_converted, shot_kit_missing, shot_public_kit, shot_kit_problems, shot_code_link, shot_code_link_run, shot_drift, shot_reimport, shot_node_comments, shot_tabs
+godot --path . --editor -- --sc-selftest=res://tests/shot.gd        # also shot_input, shot_panels, shot_look, shot_alias, shot_macros, shot_tieins, shot_debug, shot_debugger, shot_interfaces, shot_collapse, shot_starters, shot_libs, shot_import, shot_data, shot_reuse, shot_flow_reroute, shot_edit_converted, shot_kit_missing, shot_public_kit, shot_kit_problems, shot_code_link, shot_code_link_run, shot_drift, shot_reimport, shot_node_comments, shot_tabs, shot_consts
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_edits.gd   # renames, undo after a reload, collapse, split pins, saving while typing, the Data Table grid; the results are in tests/out/selftest_edits.log
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_beats.gd   # breakpoints and stepping across beats; it plays a scene, so it needs a display (on a server: xvfb-run)
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_kit_v2.gd  # cards of kit API 2 nodes, and the editor API (docs/KITS.md)
@@ -393,6 +393,7 @@ godot --headless --path . --script res://tests/test_unreal_nodes.gd # every node
 godot --path . --editor -- --sc-selftest=res://tests/shot_unreal.gd # the same in the editor, and errors in Unreal's words; it plays scenes, so it needs a display
 godot --path . --editor -- --sc-selftest=res://tests/shot_habits.gd # right-drag, right-click, the quick keys and what Play saves; it plays a scene, so it needs a display
 godot --headless --path . --script res://tests/test_order.gd       # moving variables: what may go where, and the @export_group lines of a converted script
+godot --headless --path . --script res://tests/test_consts.gd      # the constants of a converted script: read, changed, renamed, removed
 godot --headless --path . --script res://tests/test_beats.gd       # functions whose nodes start beats: jumps, hubs, named starts, long branching
 godot --headless --path . --script res://tests/test_dialogue.gd    # Say and Choice: the code, every way through, 400 random conversations, code back to nodes
 godot --headless --path . --script res://tests/test_dialogue_demo.gd # plays demo/dialogue through every answer, with keys and with the mouse
