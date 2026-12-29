@@ -3945,14 +3945,34 @@ func _held_once(expr: String, name: String, ind: int, id: int, scope: Dictionary
 
 
 ## Setting an array or a dictionary from another one copies it, as in Unreal. (GDScript would have both names mean the
-## same one.) What a node has just made needs no copy.
+## same one.) What a node has just made needs no copy; what a function of the project returns may be an array that
+## something else goes on using.
 func _copied(n: Dictionary, expr: String) -> String:
-	if not bool(n.p.get("copy", false)) or _re_reference.search(expr) == null:
+	if not bool(n.p.get("copy", false)):
 		return expr
 	var w: Array = _inw.get("%d:value" % int(n.id), [])
 	if w.is_empty() or not R.is_container(_out_type(_nodes[w[0]], String(w[1]))):
 		return expr
-	return expr + ".duplicate()"
+	if _re_reference.search(expr) != null:
+		return expr + ".duplicate()"
+	var src: Dictionary = _nodes[w[0]]
+	while String(src.kind) == "reroute" and _inw.has("%d:i" % int(src.id)):
+		src = _nodes[_inw["%d:i" % int(src.id)][0]]
+	if _makes_new(src):
+		return expr
+	return ("(%s).duplicate()" if bool(src.p.get("unbracketed", false)) or expr.begins_with("await ") else "%s.duplicate()") % expr
+
+
+## True for a node whose array or dictionary is a new one each time: nothing else can be holding it.
+func _makes_new(src: Dictionary) -> bool:
+	match String(src.kind):
+		"make_array", "make_dict", "ctor", "bcall", "util", "math", "op":
+			return true
+		"tpl":
+			return not (src.p.get("t") is Dictionary or R.Kits._kit_ids.has(String(src.p.get("id", ""))))   # (a kit may hand out a list of its own)
+		"call":
+			return ClassDB.class_exists(String(src.p.get("type", "")))
+	return false
 
 
 ## The type a value pin really carries: that of what is wired to it, or of the literal typed into it.
@@ -4006,7 +4026,7 @@ func _action_helper(id: int) -> void:
 
 
 ## Spawn Scene with nothing wired to Parent: the new node belongs to the running scene, not to this one, so it stays
-## where it is put and outlives what spawned it. Without a Spawn Transform it appears where this node is. While the
+## where it is put and outlives what spawned it. (A SubViewport has a world of its own: there it belongs to that.) Without a Spawn Transform it appears where this node is. While the
 ## scene is still starting (Event Ready) nothing can be added to it yet: then it goes under this node, held apart from
 ## its movement by top_level.
 func _spawn_in_scene(n: Dictionary, v: String, cls: String, ind: int, scope: Dictionary) -> void:
@@ -4035,14 +4055,17 @@ func _spawn_in_scene(n: Dictionary, v: String, cls: String, ind: int, scope: Dic
 		"\tvar made := scene.instantiate()",
 		"\tfor key in values:",
 		"\t\tmade.set(key, values[key])",
-		"\tvar parent := get_tree().current_scene",
-		"\tif parent == null or not parent.is_node_ready():",
+		"\tvar parent: Node = get_tree().current_scene",
+		"\tif parent != null and parent.get_viewport() != get_viewport():",
+		"\t\tparent = get_viewport()",
+		"\tvar early := parent == null or not parent.is_node_ready()",
+		"\tif early:",
 		"\t\tparent = self",
 		"\t\tmade.set(&\"top_level\", true)",
 		"\tif at == null:",
 		"\t\tat = get(&\"global_transform\")",
 		"\tif (made is Node3D and at is Transform3D) or (made is Node2D and at is Transform2D):",
-		"\t\tvar base: Variant = parent.get(&\"global_transform\") if parent != self else null",
+		"\t\tvar base: Variant = parent.get(&\"global_transform\") if not early else null",
 		"\t\tmade.set(&\"transform\", base.affine_inverse() * at if typeof(base) == typeof(at) else at)",
 		"\tparent.add_child(made)",
 		"\treturn made"])]
