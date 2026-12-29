@@ -7,6 +7,7 @@ extends RefCounted
 const T := preload("res://addons/schematic/core/sc_types.gd")
 const Model := preload("res://addons/schematic/core/sc_model.gd")
 const Aliases := preload("res://addons/schematic/core/sc_aliases.gd")
+const Unreal := preload("res://addons/schematic/core/sc_unreal.gd")
 const Kits := preload("res://addons/schematic/core/sc_kits.gd")
 const KitApi := preload("res://addons/schematic/core/sc_kit_api.gd")
 
@@ -120,6 +121,9 @@ static func _builtin_templates() -> void:
 	if templates.has("get_nodes_in_group"):
 		return
 	_dialogue_templates()
+	var more := Unreal.templates()
+	for id in more:
+		register_template(id, more[id])
 	register_template("get_nodes_in_group", {"title": "Get All Nodes In Group", "cat": "Game|Groups", "pure": true, "node": true,
 		"search": "get all actors with tag of class find", "tip": "Every node in the scene tree that belongs to the group.",
 		"ins": [["group", "Group", "StringName", "&\"enemies\""]], "outs": [["ret", "Nodes", "Array[Node]"]],
@@ -2115,6 +2119,8 @@ static func schematic_actions(bp: Dictionary, graph: Dictionary) -> Array:
 	var sc := self_class(bp)
 	a.append(_act("Get a reference to self", "Variables", "self", {}, "", "this"))
 	a.append(_act("Add Custom Event...", "Add Event", "custom_event", {"name": "CustomEvent", "params": []}))
+	a.append(_act("Event AnyDamage", "Add Event", "custom_event", {"name": "take_damage", "params": [["amount", "float"]]},
+		"A custom event called take_damage: Apply Damage and the projectile starter call it on what they hit.", "damage hurt health"))
 	a.append(_act("Get Node (by path)", "Variables|Scene", "get_node", {"path": ".", "cls": "Node"}, "", "$ component reference"))
 	var seen := {}
 	var cls := sc

@@ -55,6 +55,9 @@ func run(p: EditorPlugin) -> void:
 		"settimerbyevent": ["Set Timer by Event"], "get world delta seconds": ["Get World Delta Seconds"],
 		"random float in range": ["Randf Range"], "set visibility": ["Set Visible", "Show", "Hide"],
 		"get owner": ["Get Owner", "Get Parent"], "get attach parent": ["Get Parent"], "has authority": ["Is Server (Has Authority)"], "print string": ["Print String"],
+		"line trace by channel": ["Line Trace (3D)", "Line Trace (2D)"], "apply damage": ["Apply Damage"], "event anydamage": ["Event AnyDamage"],
+		"play sound at location": ["Play Sound at Location (3D)", "Play Sound at Location (2D)"], "save game to slot": ["Save Game to Slot"],
+		"get all actors of class": ["Get All Nodes of Class"], "add movement input": ["Add Movement Input (3D)"], "random bool": ["Random Bool"],
 		"branch": ["Branch"], "delay": ["Delay"], "get game instance": [],
 	}
 	for q in want:
@@ -76,6 +79,8 @@ func run(p: EditorPlugin) -> void:
 	var keys := {}
 	for act in R.static_actions() + R.all_class_actions() + R.schematic_actions(ed.doc.bp, ed.cur_graph()):
 		keys[Aliases.key_for(String(act.k), act.p)] = true
+		if String(act.k) == "bind_signal":
+			keys["signal:" + String(act.p.signal)] = true
 	var dead := []
 	for k in Aliases.TABLE:
 		if k == "k:autoload" and R.autoloads().is_empty():

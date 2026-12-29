@@ -2939,6 +2939,8 @@ func open_palette(screen_pos: Vector2, ctx: Dictionary, on_pick: Callable) -> vo
 		if ctx.type == "exec":
 			title = "Executable Actions"
 	R.editing_path = String(doc.path)
+	var own := R.self_class(bp)
+	_palette.other_dimension = "(2d)" if T.is_a(own, "Node3D") else ("(3d)" if T.is_a(own, "CanvasItem") else "")
 	var provider := func(context_sensitive: bool) -> Array:
 		var acts: Array = []
 		acts.append_array(R.schematic_actions(bp, g))
