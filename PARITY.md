@@ -36,7 +36,7 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Increment / Decrement (++ / --) | done | Per numeric variable |
 | Keyboard key events | done | Keyboard <Key> nodes; Input Action events remain the recommended route |
 | Enum literals | done | Engine class enums and global enums as constants |
-| Delay, Retriggerable Delay, timers | done | Set Timer by Event returns a Godot `Timer` |
+| Delay, Retriggerable Delay, timers | done | Set Timer by Event returns a Godot `Timer`. A placed Delay stands still while the game is paused (Runs While Paused in Details) |
 | Timelines | done | Float/Vector/Color tracks and event tracks. Float tracks have a curve editor in Details: drag keys, double-click to add, right-click or Delete to remove. Vector and colour keys are edited as values |
 | Cast (impure and pure), IsValid | done | Right-click a cast > Convert to Pure Cast |
 | Make/Break struct, split struct pins | done | Right-click a node > Split Struct Pin for vectors, colours and quaternions (inputs and outputs) |
@@ -56,7 +56,15 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Get All Actors With Tag / Of Class | done | Groups: Get All Nodes In Group, Get First Node In Group |
 | Game Instance / singletons | done | Autoload nodes appear as `Autoloads` references |
 | Open Level, Quit Game, Set Game Paused | done | SceneTree |
-| Spawn Actor | done | Spawn Scene (PackedScene) |
+| Spawn Actor | done | Spawn Scene (PackedScene): added to the running scene, or attached to a wired Parent |
+| Line Trace, Sphere Trace, Sphere Overlap, Hit Result Under Cursor | done | 3D and 2D; the result goes into Break Hit Result |
+| Draw Debug Line / Sphere | done | 3D |
+| Apply Damage, Apply Radial Damage, Event AnyDamage | done | Calls `take_damage(amount)` on what has it |
+| Play Sound 2D / at Location, Spawn Emitter at Location | done | Play Sound, Play Sound at Location, Spawn Effect at Location: no player node needed |
+| Save Game to Slot, Load Game from Slot | done | A dictionary, in `user://` |
+| Create Widget, Add to Viewport, Set Input Mode | done | UI Only shows the mouse; keys still reach the game unless it is paused |
+| Camera Shake, Set View Target with Blend | done | The blend is 3D only |
+| Crouch, Event Possessed, Execute Console Command | not here | Godot has nothing they would stand for |
 | Destroy Actor | done | Destroy Node (`queue_free`) |
 | Move Component To / simple interpolation | done | Tween Property (latent) |
 | Custom nodes from plugins (UK2Node) | done | `BPRegistry.register_template()` |
@@ -72,7 +80,8 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Context-sensitive action menu, drag-off-pin | done | |
 | My Blueprint, Details, Compiler Results, Find in blueprint | done | |
 | Undo/redo, copy/paste/duplicate | done | |
-| Quick-spawn keys (B, S, D, ...), C for comment | done | |
+| Quick-spawn keys (B, S, D, ...), C for comment | done | P is Event Ready, N Do N, M MultiGate, as in Unreal |
+| Right-drag to pan, right-click for the menu | done | |
 | Generated code view | done | (Unreal has no equivalent) |
 | Node breakpoints, pause on node, stack frames and errors jump to node | done | F9 or right-click; uses Godot's debugger, whose panel shows the schematic's variables and locals while paused |
 | Live execution flow | done | Class Settings > Show Flow and Values: nodes light up as they run in the game, and dots run along each exec wire that was followed (the generated trace calls report which node execution came from). A node step at a breakpoint animates the wire it followed too, with no trace calls |

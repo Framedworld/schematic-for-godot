@@ -49,12 +49,15 @@ func run(p: EditorPlugin) -> void:
 		"beginplay": ["Event Ready"], "event begin play": ["Event Ready"], "tick": ["Event Process"], "event tick": ["Event Process"],
 		"endplay": ["Event Exit Tree"],
 		"getactorlocation": ["Get Global Position"], "set actor location": ["Set Global Position"],
-		"get actor rotation": ["Get Global Rotation", "Get Global Rotation Degrees"], "setactorscale3d": ["Set Scale"],
+		"get actor rotation": ["Get Global Rotation Degrees"], "setactorscale3d": ["Set Scale"],
 		"destroy actor": ["Destroy Node", "Queue Free"], "spawnactorfromclass": ["Spawn Scene (3D)", "Spawn Scene (2D)"],
 		"get all actors with tag": ["Get All Nodes In Group"], "open level": ["Open Scene (by Path)"],
 		"settimerbyevent": ["Set Timer by Event"], "get world delta seconds": ["Get World Delta Seconds"],
 		"random float in range": ["Randf Range"], "set visibility": ["Set Visible", "Show", "Hide"],
 		"get owner": ["Get Owner", "Get Parent"], "get attach parent": ["Get Parent"], "has authority": ["Is Server (Has Authority)"], "print string": ["Print String"],
+		"line trace by channel": ["Line Trace (3D)", "Line Trace (2D)"], "apply damage": ["Apply Damage"], "event anydamage": ["Event AnyDamage"],
+		"play sound at location": ["Play Sound at Location (3D)", "Play Sound at Location (2D)"], "save game to slot": ["Save Game to Slot"],
+		"get all actors of class": ["Get All Nodes of Class"], "add movement input": ["Add Movement Input (3D)"], "random bool": ["Random Bool"],
 		"branch": ["Branch"], "delay": ["Delay"], "get game instance": [],
 	}
 	for q in want:
@@ -76,6 +79,8 @@ func run(p: EditorPlugin) -> void:
 	var keys := {}
 	for act in R.static_actions() + R.all_class_actions() + R.schematic_actions(ed.doc.bp, ed.cur_graph()):
 		keys[Aliases.key_for(String(act.k), act.p)] = true
+		if String(act.k) == "bind_signal":
+			keys["signal:" + String(act.p.signal)] = true
 	var dead := []
 	for k in Aliases.TABLE:
 		if k == "k:autoload" and R.autoloads().is_empty():

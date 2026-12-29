@@ -7,6 +7,7 @@ extends RefCounted
 const T := preload("res://addons/schematic/core/sc_types.gd")
 const Model := preload("res://addons/schematic/core/sc_model.gd")
 const Aliases := preload("res://addons/schematic/core/sc_aliases.gd")
+const Unreal := preload("res://addons/schematic/core/sc_unreal.gd")
 const Kits := preload("res://addons/schematic/core/sc_kits.gd")
 const KitApi := preload("res://addons/schematic/core/sc_kit_api.gd")
 
@@ -120,6 +121,9 @@ static func _builtin_templates() -> void:
 	if templates.has("get_nodes_in_group"):
 		return
 	_dialogue_templates()
+	var more := Unreal.templates()
+	for id in more:
+		register_template(id, more[id])
 	register_template("get_nodes_in_group", {"title": "Get All Nodes In Group", "cat": "Game|Groups", "pure": true, "node": true,
 		"search": "get all actors with tag of class find", "tip": "Every node in the scene tree that belongs to the group.",
 		"ins": [["group", "Group", "StringName", "&\"enemies\""]], "outs": [["ret", "Nodes", "Array[Node]"]],
@@ -205,8 +209,66 @@ static func _builtin_templates() -> void:
 	register_template("gd_assert", {"title": "Assert", "cat": "Utilities|Debug", "search": "ensure check verify must condition",
 		"tip": "Stops with an error when the condition is false. It only does anything in debug builds, like GDScript's assert.",
 		"ins": [["cond", "Condition", "bool", "true"], ["message", "Message", "String", "\"\""]], "outs": [], "lines": ["assert({cond}, {message})"]})
-	register_template("wait", {"title": "Wait", "cat": "Game|Time", "latent": true, "node": true,
-		"search": "delay sleep timer seconds await", "tip": "Waits this many seconds, then continues. Unlike Delay it keeps no state: every time it is reached it waits.",
+	# --- what Unreal has a node for and Godot a line of code (a rotation is in degrees, as there)
+	register_template("add_local_rotation", {"title": "Add Local Rotation (3D)", "cat": "Transform", "search": "rotate turn spin degrees actor",
+		"tip": "Turns a 3D node around its own axes, in degrees. For a steady turn, multiply by Get World Delta Seconds.",
+		"ins": [["target", "Target", "Node3D", "self"], ["degrees", "Delta Rotation (degrees)", "Vector3", "Vector3(0, 0, 0)"]], "outs": [],
+		"lines": ["{target}.quaternion *= Quaternion.from_euler({degrees} * PI / 180.0)"]})
+	register_template("add_world_rotation", {"title": "Add World Rotation (3D)", "cat": "Transform", "search": "rotate turn spin degrees actor",
+		"tip": "Turns a 3D node around the axes of the world, in degrees. For a steady turn, multiply by Get World Delta Seconds.",
+		"ins": [["target", "Target", "Node3D", "self"], ["degrees", "Delta Rotation (degrees)", "Vector3", "Vector3(0, 0, 0)"]], "outs": [],
+		"lines": ["{target}.global_basis = Basis.from_euler({degrees} * PI / 180.0) * {target}.global_basis"]})
+	register_template("add_rotation_2d", {"title": "Add Rotation (2D)", "cat": "Transform", "search": "rotate turn spin degrees actor",
+		"tip": "Turns a 2D node, in degrees. For a steady turn, multiply by Get World Delta Seconds.",
+		"ins": [["target", "Target", "Node2D", "self"], ["degrees", "Delta Rotation (degrees)", "float", "0.0"]], "outs": [],
+		"lines": ["{target}.rotation_degrees += {degrees}"]})
+	register_template("look_at_rotation", {"title": "Find Look at Rotation (3D)", "cat": "Math|Rotation", "pure": true, "search": "aim face direction target",
+		"tip": "The rotation, in degrees, that makes something at Start face Target. It goes into Set Global Rotation Degrees.",
+		"ins": [["from", "Start", "Vector3", "Vector3(0, 0, 0)"], ["to", "Target", "Vector3", "Vector3(0, 0, -1)"]], "outs": [["ret", "Rotation (degrees)", "Vector3"]],
+		"exprs": {"ret": "(Basis.looking_at({to} - {from}).get_euler() * 180.0 / PI)"}})
+	register_template("look_at_rotation_2d", {"title": "Find Look at Rotation (2D)", "cat": "Math|Rotation", "pure": true, "search": "aim face direction target",
+		"tip": "The rotation, in degrees, that makes something at Start face Target. It goes into Set Global Rotation Degrees.",
+		"ins": [["from", "Start", "Vector2", "Vector2(0, 0)"], ["to", "Target", "Vector2", "Vector2(1, 0)"]], "outs": [["ret", "Rotation (degrees)", "float"]],
+		"exprs": {"ret": "rad_to_deg({from}.angle_to_point({to}))"}})
+	register_template("is_falling", {"title": "Is Falling", "cat": "Game|Character", "pure": true, "search": "in air airborne on floor grounded",
+		"tip": "True while a character (CharacterBody2D or 3D) is not standing on a floor, as of its last Move and Slide.",
+		"ins": [["target", "Target", "any", "self"]], "outs": [["ret", "Return Value", "bool"]], "exprs": {"ret": "(not {target}.is_on_floor())"}})
+	register_template("set_hidden", {"title": "Set Actor Hidden In Game", "cat": "Game", "search": "hide show visible invisible",
+		"tip": "Hides a node and everything under it, or shows it again. It still collides and runs.",
+		"ins": [["target", "Target", "any", "self"], ["hidden", "New Hidden", "bool", "true"]], "outs": [], "lines": ["{target}.visible = not {hidden}"]})
+	register_template("add_movement_input", {"title": "Add Movement Input (3D)", "cat": "Game|Character", "search": "walk move character velocity",
+		"tip": "Walks a CharacterBody3D in a direction at a speed, with gravity, and moves it. Call it once every Event Physics Tick, also with no direction (it stands or falls then): add forward and right together first.",
+		"ins": [["target", "Target", "CharacterBody3D", "self"], ["direction", "World Direction", "Vector3", "Vector3(0, 0, 0)"], ["speed", "Max Walk Speed", "float", "5.0"]], "outs": [],
+		"lines": ["__sc_walk({target}, {direction}, {speed})"],
+		"helper": ["__sc_walk", "func __sc_walk(body: CharacterBody3D, direction: Vector3, speed: float) -> void:", [
+			[1, "var walk := Vector3(direction.x, 0.0, direction.z).limit_length() * speed"],
+			[1, "var fall := body.velocity.y"],
+			[1, "if not body.is_on_floor():"], [2, "fall += body.get_gravity().y * body.get_physics_process_delta_time()"],
+			[1, "body.velocity = Vector3(walk.x, fall, walk.z)"],
+			[1, "body.move_and_slide()"]]]})
+	register_template("is_valid_value", {"title": "Is Valid (value)", "cat": "Utilities", "pure": true, "search": "null check exists isvalid",
+		"tip": "Whether a reference points at something that is still there, as a true or false value. Something that Destroy Node was called on counts as gone at once.",
+		"ins": [["obj", "Input Object", "Object", "null"]], "outs": [["ret", "Return Value", "bool"]], "exprs": {"ret": "__sc_is_valid({obj})"},
+		"helper": ["__sc_is_valid", "func __sc_is_valid(object: Variant) -> bool:", [[1, "return is_instance_valid(object) and not object.is_queued_for_deletion()"]]]})
+	register_template("map_range_clamped", {"title": "Map Range Clamped", "cat": "Math", "pure": true, "search": "remap scale range",
+		"tip": "Takes a value from one range to another and keeps it inside the second.",
+		"ins": [["value", "Value", "float", "0.0"], ["in_a", "In Range A", "float", "0.0"], ["in_b", "In Range B", "float", "1.0"], ["out_a", "Out Range A", "float", "0.0"], ["out_b", "Out Range B", "float", "1.0"]],
+		"outs": [["ret", "Return Value", "float"]], "exprs": {"ret": "lerpf({out_a}, {out_b}, clampf(inverse_lerp({in_a}, {in_b}, {value}), 0.0, 1.0))"}})
+	register_template("safe_divide", {"title": "Safe Divide", "cat": "Math", "pure": true, "search": "division zero",
+		"tip": "A divided by B, or 0 when B is 0.",
+		"ins": [["a", "A", "float", "1.0"], ["b", "B", "float", "1.0"]], "outs": [["ret", "Return Value", "float"]], "exprs": {"ret": "({a} / {b} if {b} != 0.0 else 0.0)"}})
+	register_template("last_index", {"title": "Last Index", "cat": "Utilities|Array", "pure": true, "search": "array length size end",
+		"tip": "The index of the last item of an array, or -1 when it is empty.",
+		"ins": [["array", "Array", "Array", ""]], "outs": [["ret", "Return Value", "int"]], "exprs": {"ret": "({array}.size() - 1)"}})
+	register_template("is_valid_index", {"title": "Is Valid Index", "cat": "Utilities|Array", "pure": true, "search": "array in range bounds has",
+		"tip": "Whether an array has an item at this index.",
+		"ins": [["array", "Array", "Array", ""], ["index", "Index", "int", "0"]], "outs": [["ret", "Return Value", "bool"]],
+		"exprs": {"ret": "({index} >= 0 and {index} < {array}.size())"}})
+	register_template("wait_game", {"title": "Wait", "cat": "Game|Time", "latent": true, "node": true,
+		"search": "delay sleep timer seconds await", "tip": "Waits this many seconds, then continues. It stands still while the game is paused. Unlike Delay it keeps no state: every time it is reached it waits.",
+		"ins": [["duration", "Seconds", "float", "1.0"]], "outs": [], "lines": ["await get_tree().create_timer({duration}, false).timeout"]})
+	register_template("wait", {"title": "Wait (also while paused)", "cat": "Game|Time", "latent": true, "node": true,
+		"search": "delay sleep timer seconds await", "tip": "Waits this many seconds, then continues, and goes on counting while the game is paused. Unlike Delay it keeps no state: every time it is reached it waits.",
 		"ins": [["duration", "Seconds", "float", "1.0"]], "outs": [], "lines": ["await get_tree().create_timer({duration}).timeout"]})
 	register_template("is_server", {"title": "Is Server (Has Authority)", "cat": "Game|Multiplayer", "pure": true, "node": true,
 		"search": "switch has authority network host", "tip": "True on the server / host, and in single player.",
@@ -737,6 +799,10 @@ static func _far_type(other_id: int, pin_id: String, other_is_output: bool, bp: 
 	return "any"
 
 
+static func _delay_tip(p: Dictionary) -> String:
+	return "It stands still while the game is paused." if p.get("pausable", false) else "It goes on counting while the game is paused."
+
+
 static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary = {}) -> Dictionary:
 	ensure_api()
 	var p: Dictionary = node.get("p", {})
@@ -767,6 +833,7 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			d.title = "InputAction " + String(p.get("action", ""))
 			d.color = COL_EVENT
 			d.outs = [_exec_out("pressed", "Pressed"), _exec_out("released", "Released")]
+			d.tip = "Runs when the action of the Input Map is pressed and released." + (" A trigger or a stick counts once per press." if p.get("once", false) else "")
 		"signal_event":
 			d.title = "On %s (%s)" % [nice(p.signal), "self" if p.get("path", ".") == "." else String(p.path).get_file()]
 			d.sub = "Signal"
@@ -1014,7 +1081,7 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			d.outs.append(_pin("ret", "", p.ret))
 		"get_prop":
 			var info := find_property(p.cls, p.prop)
-			d.title = "Get " + nice(p.prop)
+			d.title = "Get " + prop_label(p.prop)
 			d.sub = "Target is %s" % p.cls
 			d.pure = true
 			d.color = COL_VAR
@@ -1027,7 +1094,7 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 		"set_prop":
 			var info := find_property(p.cls, p.prop)
 			var pt := T.from_info(info) if not info.is_empty() else "any"
-			d.title = "Set " + nice(p.prop)
+			d.title = "Set " + prop_label(p.prop)
 			d.sub = "Target is %s" % p.cls
 			d.color = COL_VAR
 			d.ins = [_exec_in(), _target_pin(p.cls, bp), _pin("value", nice(p.prop), pt,
@@ -1128,14 +1195,14 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			d.latent = true
 			d.ins = [_exec_in(), _pin("duration", "Duration", "float", {"def": "0.2"})]
 			d.outs = [_exec_out("then", "Completed")]
-			d.tip = "Latent delay in seconds. Calling again while it is counting down is ignored."
+			d.tip = "Latent delay in seconds. Calling again while it is counting down is ignored. %s" % _delay_tip(p)
 		"retriggerable_delay":
 			d.title = "Retriggerable Delay"
 			d.color = COL_LATENT
 			d.latent = true
 			d.ins = [_exec_in(), _pin("duration", "Duration", "float", {"def": "0.2"})]
 			d.outs = [_exec_out("then", "Completed")]
-			d.tip = "Latent delay in seconds. Calling again restarts the countdown."
+			d.tip = "Latent delay in seconds. Calling again restarts the countdown. %s" % _delay_tip(p)
 		"do_once":
 			d.title = "Do Once"
 			d.color = COL_FLOW
@@ -1162,6 +1229,7 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			d.color = COL_FLOW
 			d.ins = [_exec_in(), _pin("obj", "Input Object", "Object")]
 			d.outs = [_exec_out("valid", "Is Valid"), _exec_out("invalid", "Is Not Valid")]
+			d.tip = "Whether the reference points at something that is still there." + (" Something that Destroy Node was called on counts as gone at once." if p.get("live", false) else "")
 		"cast":
 			d.title = "Cast To " + String(p.cls)
 			d.color = COL_CAST
@@ -1366,13 +1434,18 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			d.outs = [_exec_out(), _pin("ret", "Return Value", p.cls)]
 		"spawn":
 			d.title = "Spawn Scene"
-			d.ins = [_exec_in(), _pin("scene", "Scene", "PackedScene"), _pin("parent", "Parent", "Node", {"self": true}),
-				_pin("xform", "Spawn Transform", p.get("xt", "Transform3D"))]
+			if p.get("world", false):
+				d.ins = [_exec_in(), _pin("scene", "Scene", "PackedScene"), _pin("xform", "Spawn Transform", p.get("xt", "Transform3D")),
+					_pin("parent", "Parent (optional)", "Node")]
+			else:
+				d.ins = [_exec_in(), _pin("scene", "Scene", "PackedScene"), _pin("parent", "Parent", "Node", {"self": true}),
+					_pin("xform", "Spawn Transform", p.get("xt", "Transform3D"))]
 			var si := spawn_info(String(node.get("d", {}).get("scene", "")))
 			for sv in si.vars:
 				d.ins.append(_pin("x_" + T.ident(String(sv.name)), String(sv.name), String(sv.type), {"def": String(sv.get("default", ""))} if String(sv.get("default", "")) != "" else {}))
 			d.outs = [_exec_out(), _pin("ret", "Return Value", String(si.cls))]
-			d.tip = "Instantiates a scene, sets its transform and adds it as a child of Parent (self by default). Variables marked Expose on Spawn in the scene's schematic appear as pins and are set before its Ready event runs."
+			d.tip = ("Makes a scene and adds it to the running scene, as Unreal's Spawn Actor does: it stays where it is put and doesn't move with this node. Spawn Transform is in the world; without one it appears where this node is. Wire a Parent to attach it to that node instead (the transform is then relative to it)." if p.get("world", false)
+				else "Instantiates a scene, sets its transform and adds it as a child of Parent (self by default).") + " Variables marked Expose on Spawn in the scene's schematic appear as pins and are set before its Ready event runs."
 		"print":
 			d.title = "Print String"
 			d.ins = [_exec_in(), _pin("text", "In String", "String", {"def": "\"Hello\""})]
@@ -1757,6 +1830,69 @@ static func _act(label: String, cat: String, kind: String, p: Dictionary, tip :=
 	return act
 
 
+## The name a property is offered under. Godot has a rotation twice, in radians and in degrees; the plain name is the
+## one in radians, which a person coming from Unreal would take for degrees, so it says what it is.
+static func prop_label(prop: String) -> String:
+	return nice(prop) + (" (radians)" if prop in ["rotation", "global_rotation"] else "")
+
+
+## Words that mean something to GDScript itself.
+const GD_WORDS := ["if", "elif", "else", "for", "while", "match", "when", "break", "continue", "pass", "return", "class", "class_name",
+	"extends", "is", "in", "as", "self", "super", "signal", "func", "static", "const", "enum", "var", "breakpoint", "preload", "await",
+	"yield", "assert", "void", "and", "or", "not", "true", "false", "null", "PI", "TAU", "INF", "NAN", "trait", "namespace"]
+
+
+## Why a member of a schematic can't have this name, or "". (Its class has one already: GDScript would refuse the
+## script, with a message about a line nobody wrote.) `kind`: "var", "dispatcher", "function", "event"...
+static func name_problem(bp: Dictionary, kind: String, name: String) -> String:
+	if kind == "macro":
+		return ""   # (it is written into the functions that use it: its name is in no code)
+	if name in GD_WORDS:
+		return "'%s' is a word GDScript keeps for itself" % name
+	if kind == "local":
+		return ""
+	var cls := self_class(bp)
+	if not find_property(cls, name).is_empty():
+		return "%s already has a property called '%s'" % [cls, name]
+	if not find_signal(cls, name).is_empty():
+		return "%s already has a signal called '%s'" % [cls, name]
+	var native := cls
+	while native != "" and not ClassDB.class_exists(native):
+		native = T.parent_of(native)
+	# (a function may take the place of one a parent script has, and of the engine's own events)
+	if ClassDB.class_has_method(native, name) and (kind in ["var", "dispatcher"] or not name.begins_with("_")):
+		return "%s already has a function called '%s'" % [native, name]
+	return ""
+
+
+## A name like the one that is taken: my_name, MyName.
+static func free_name(name: String) -> String:
+	return ("My" + name) if name[0] == name[0].to_upper() else "my_" + name
+
+
+## The settings a node starts with when a person places it: the ones that make it do what the Unreal node of that name
+## does. They are on the node, not in the compiler, so a saved graph keeps the behaviour it was made with, and so does
+## a converted script. Details has a checkbox for each.
+static func placed(kind: String, p: Dictionary) -> Dictionary:
+	var flag: String = {"delay": "pausable", "retriggerable_delay": "pausable", "spawn": "world", "var_set": "copy", "local_set": "copy",
+		"set_prop": "copy", "is_valid": "live", "cast": "live", "input_action": "once"}.get(kind, "")
+	if kind == "signal_event" and reports_contacts(String(p.get("cls", "")), String(p.get("signal", ""))):
+		flag = "contacts"
+	if flag != "" and not p.has(flag):
+		p[flag] = true
+	return p
+
+
+## Whether a signal is one a rigid body only sends with Contact Monitor on.
+static func reports_contacts(cls: String, sig: String) -> bool:
+	return sig.begins_with("body_") and (T.is_a(cls, "RigidBody2D") or T.is_a(cls, "RigidBody3D"))
+
+
+## Whether a type is one that two variables can share (GDScript passes these by reference, Unreal copies them).
+static func is_container(type: String) -> bool:
+	return type.begins_with("Array") or type.begins_with("Dictionary") or (type.begins_with("Packed") and type.ends_with("Array"))
+
+
 static func static_actions() -> Array:
 	if not _static_actions.is_empty():
 		return _static_actions
@@ -1891,10 +2027,10 @@ static func class_actions(cls: String, cat := "") -> Array:
 		out.append(_act(nice(mn), cat, "call", p, "", mn))
 	for pn in info.p:
 		var ptype := type_string(int(info.p[pn].get("type", 0)))
-		out.append(_act("Get " + nice(pn), cat + "|Variables", "get_prop", {"cls": cls, "prop": pn}, "", pn))
+		out.append(_act("Get " + prop_label(pn), cat + "|Variables", "get_prop", {"cls": cls, "prop": pn}, "", pn))
 		out[-1]["vt"] = ptype
 		if not (int(info.p[pn].usage) & PROPERTY_USAGE_READ_ONLY):
-			out.append(_act("Set " + nice(pn), cat + "|Variables", "set_prop", {"cls": cls, "prop": pn}, "", pn))
+			out.append(_act("Set " + prop_label(pn), cat + "|Variables", "set_prop", {"cls": cls, "prop": pn}, "", pn))
 			out[-1]["vt"] = ptype
 	if ClassDB.class_exists(cls):
 		for en in ClassDB.class_get_enum_list(cls, true):
@@ -1983,6 +2119,8 @@ static func schematic_actions(bp: Dictionary, graph: Dictionary) -> Array:
 	var sc := self_class(bp)
 	a.append(_act("Get a reference to self", "Variables", "self", {}, "", "this"))
 	a.append(_act("Add Custom Event...", "Add Event", "custom_event", {"name": "CustomEvent", "params": []}))
+	a.append(_act("Event AnyDamage", "Add Event", "custom_event", {"name": "take_damage", "params": [["amount", "float"]]},
+		"A custom event called take_damage: Apply Damage and the projectile starter call it on what they hit.", "damage hurt health"))
 	a.append(_act("Get Node (by path)", "Variables|Scene", "get_node", {"path": ".", "cls": "Node"}, "", "$ component reference"))
 	var seen := {}
 	var cls := sc

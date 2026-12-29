@@ -11,7 +11,7 @@ const Compiler := preload("res://addons/schematic/core/sc_compiler.gd")
 const BPNode := preload("res://addons/schematic/editor/sc_graph_node.gd")
 
 const QUICK_KEYS := {KEY_B: ["branch", {}], KEY_S: ["sequence", {"n": 2}], KEY_D: ["delay", {}], KEY_F: ["for_each", {}],
-	KEY_G: ["gate", {}], KEY_O: ["do_once", {}], KEY_N: ["is_valid", {}], KEY_P: ["print", {"screen": true}]}
+	KEY_G: ["gate", {}], KEY_O: ["do_once", {}], KEY_N: ["do_n", {}], KEY_M: ["multigate", {"n": 2}], KEY_P: ["event", {"name": "_ready"}]}
 
 static var clipboard: Dictionary = {}
 
@@ -691,7 +691,45 @@ func _element_at(local_pos: Vector2) -> GraphElement:
 	return best
 
 
+var _right_at := Vector2.INF   # where the right button went down (on this canvas), while it is held
+var _right_drags := false      # it has moved since: the canvas moves with it, and no menu opens
+const RIGHT_SLACK := 5.0       # how far a click may slip and still be a click
+
+
+## The right button does two things, as in Unreal: held and dragged it moves the canvas, clicked it opens a menu. Which
+## one it is shows when it moves or comes up, so the menu waits until then.
 func _on_popup_request(at_position: Vector2) -> void:
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+		_open_menu(at_position)   # (asked for with the keyboard)
+		return
+	_right_at = at_position
+	_right_drags = false
+
+
+## (Here and not in _gui_input: a drag that began on a node goes to that node, and one that leaves the canvas goes on.)
+func _input(event: InputEvent) -> void:
+	if _right_at == Vector2.INF:
+		return
+	if event is InputEventMouseMotion:
+		if not event.button_mask & MOUSE_BUTTON_MASK_RIGHT:
+			_right_at = Vector2.INF   # (it came up over another window)
+			return
+		var here := get_global_transform_with_canvas().affine_inverse() * (event as InputEventMouseMotion).position
+		if not _right_drags and here.distance_to(_right_at) > W.si(RIGHT_SLACK):
+			_right_drags = true
+			scroll_offset -= here - _right_at
+		elif _right_drags:
+			scroll_offset -= event.relative
+		if _right_drags:
+			get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and not event.pressed:
+		var at := _right_at
+		_right_at = Vector2.INF
+		if not _right_drags:
+			_open_menu.call_deferred(at)   # (once the release has been handled, or the menu would take it)
+
+
+func _open_menu(at_position: Vector2) -> void:
 	var el := _element_at(at_position)
 	if el != null and (el is GraphNode or el.selected):
 		if not el.selected:
@@ -851,7 +889,7 @@ func spawn(kind: String, params: Dictionary, gpos: Vector2, ctx: Dictionary = {}
 					p = {"t": "int", "enum": ctx.pin.enum, "cases": []}
 					for v in R.enum_values(ctx.pin.enum):
 						p.cases.append([String(v[0]).capitalize(), str(int(v[1]))])
-		var n := Model.add_node(graph, kind, gpos, p)
+		var n := Model.add_node(graph, kind, gpos, R.placed(kind, p))
 		new_id[0] = int(n.id)
 		if ctx.is_empty():
 			return
@@ -910,6 +948,8 @@ func _promote(gpos: Vector2, ctx: Dictionary) -> void:
 		return
 	var pin: Dictionary = ctx.pin
 	var base := T.ident(String(pin.name).strip_edges().replace(" ", "_")) if String(pin.name).strip_edges() != "" else "NewVar"
+	if R.name_problem(bp, "var", base) != "":
+		base = R.free_name(base)
 	var vname := Model.unique_name(base if base != "_" else "NewVar", Model.member_names(bp))
 	var apply := func():
 		var vtype := String(pin.type)
@@ -918,7 +958,7 @@ func _promote(gpos: Vector2, ctx: Dictionary) -> void:
 			var src_node := Model.find_node(graph, int(ctx.node))
 			def = String(src_node.get("d", {}).get(pin.id, pin.get("def", "")))
 		bp.variables.append({"name": vname, "type": vtype, "default": def, "export": false, "category": "", "tooltip": ""})
-		var n := Model.add_node(graph, "var_set" if ctx.out else "var_get", gpos, {"name": vname})
+		var n := Model.add_node(graph, "var_set" if ctx.out else "var_get", gpos, R.placed("var_set" if ctx.out else "var_get", {"name": vname}))
 		if ctx.out:
 			add_wire(int(ctx.node), pin, int(n.id), {"id": "value", "type": vtype})
 		else:
@@ -1580,6 +1620,10 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		for key in QUICK_KEYS:
 			if Input.is_key_pressed(key) and not event.ctrl_pressed and not event.alt_pressed:
+				if QUICK_KEYS[key][0] == "event" and (String(graph.get("kind", "")) != "event" or not T.is_a(R.self_class(bp), "Node")):
+					editor.toast("Event Ready goes in the Event Graph of a node's schematic")
+					accept_event()
+					return
 				spawn(QUICK_KEYS[key][0], QUICK_KEYS[key][1], to_graph_pos(event.position))
 				accept_event()
 				return

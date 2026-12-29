@@ -129,6 +129,8 @@ var _re_hoist := RegEx.create_from_string(_named("^\\t__p\\d+_WORD+_g\\d+ = "))
 var _re_connect := RegEx.create_from_string(_named("^\\t(get_node\\(\\^\"(?:[^\"\\\\]|\\\\.)*\"\\)\\.)?(NAME)\\.connect\\((_on_WORD+)\\)$"))
 var _re_autoplay := RegEx.create_from_string("^\\t__tl_.+_\\d+_\\d+_run\\(\\)$")
 var _re_action := RegEx.create_from_string(_named("^\\tif (NAME)\\.is_action_(pressed|released)\\(&\"(?:[^\"\\\\]|\\\\.)*\"\\):$"))
+var _re_action_once := RegEx.create_from_string(_named("^\\tif __sc_action_changed\\((NAME), &\"(?:[^\"\\\\]|\\\\.)*\", (true|false)\\):$"))
+var _re_contacts := RegEx.create_from_string("^\\t(get_node\\(\\^\"(?:[^\"\\\\]|\\\\.)*\"\\)\\.)?(contact_monitor = true|max_contacts_reported = maxi\\((get_node\\(\\^\"(?:[^\"\\\\]|\\\\.)*\"\\)\\.)?max_contacts_reported, 4\\))$")
 var _re_action_call := RegEx.create_from_string(_named("^\\t\\t__ia_WORD+_(pressed|released)\\(\\)$"))
 var _re_key := RegEx.create_from_string(_named("^\\tif (NAME) is InputEventKey and (NAME)\\.keycode == WORD+ and not (NAME)\\.echo:$"))
 var _re_key_edge := RegEx.create_from_string(_named("^\\t\\tif (not )?(NAME)\\.pressed:$"))
@@ -672,6 +674,12 @@ func _text_compiler_lines(blk: Dictionary, has_construct: bool, is_tool: bool) -
 			var t: String = body[i][1]
 			if name != "_unhandled_input":
 				var m := _re_connect.search(t)
+				if m == null and i + 2 < body.size() and _re_contacts.search(t) != null and _re_contacts.search(String(body[i + 1][1])) != null \
+						and _re_connect.search(String(body[i + 2][1])) != null:
+					own.append(body[i][0])
+					own.append(body[i + 1][0])
+					i += 2
+					continue
 				if m != null:
 					var handler := m.get_string(3)
 					var sig := m.get_string(2)
@@ -686,9 +694,13 @@ func _text_compiler_lines(blk: Dictionary, has_construct: bool, is_tool: bool) -
 					continue
 				break
 			var ma := _re_action.search(t)
+			var once := ma == null
+			if once:
+				ma = _re_action_once.search(t)
 			if ma != null and ma.get_string(1) == param and i + 1 < body.size():
 				var mc := _re_action_call.search(String(body[i + 1][1]))
-				if mc != null and mc.get_string(1) == ma.get_string(2):
+				var edge := ma.get_string(2) if not once else ("pressed" if ma.get_string(2) == "true" else "released")
+				if mc != null and mc.get_string(1) == edge:
 					own.append(body[i][0])
 					own.append(body[i + 1][0])
 					i += 2
@@ -1632,9 +1644,9 @@ func _compiler_what(kind: String, name: String, text := "") -> String:
 	var t := text.strip_edges()
 	if t.begins_with("__sc_trace("):
 		return "a trace line of Show Flow and Values"
-	if t.contains(".connect("):
+	if t.contains(".connect(") or t.contains("contact_monitor") or t.contains("max_contacts_reported"):
 		return "the wiring of a Signal event node"
-	if t.contains("is_action_") or t.begins_with("__ia_"):
+	if t.contains("is_action_") or t.contains("__sc_action_changed(") or t.begins_with("__ia_"):
 		return "the input dispatch of an Input Action node"
 	if t.contains("InputEventKey") or t.ends_with(".pressed:") or t.begins_with("__key_"):
 		return "the input dispatch of a Key event node"
@@ -1739,8 +1751,8 @@ func _entries(blocks: Array, comp: Object) -> Dictionary:
 func _reserved(gb: Array, entries: Dictionary) -> Dictionary:
 	var out := {}
 	for b in gb:
-		if String(b.name) in [R.DIALOGUE_BOX, "__sc_print"]:
-			continue   # (the converter reads the lines that call them back as Say, Choice and Print String nodes)
+		if String(b.name) in [R.DIALOGUE_BOX, "__sc_print", "__sc_spawn"]:
+			continue   # (the converter reads the lines that call them back as Say, Choice, Print String and Spawn Scene nodes)
 		if String(b.owner) == "compiler" and String(b.name) != "" and String(b.kind) in ["func", "var"]:
 			out[String(b.name)] = "which Schematic writes for itself (%s)" % _compiler_what(String(b.kind), String(b.name))
 	for nm in entries:
