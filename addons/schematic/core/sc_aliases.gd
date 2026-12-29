@@ -13,6 +13,21 @@ const TABLE := {
 	"event:_enter_tree": ["Event On Construction", "Post Initialize Components"],
 	"event:_input": ["Event Any Key", "Input Event"],
 	"event:_unhandled_input": ["Input Event", "Unhandled Input"],
+	"signal:body_entered": ["Event ActorBeginOverlap", "On Component Begin Overlap", "Event Hit", "On Component Hit"],
+	"signal:body_exited": ["Event ActorEndOverlap", "On Component End Overlap"],
+	"signal:area_entered": ["Event ActorBeginOverlap", "On Component Begin Overlap"],
+	"signal:area_exited": ["Event ActorEndOverlap", "On Component End Overlap"],
+	"signal:mouse_entered": ["Event ActorBeginCursorOver", "On Begin Cursor Over", "On Hovered"],
+	"signal:mouse_exited": ["Event ActorEndCursorOver", "On End Cursor Over", "On Unhovered"],
+	"signal:input_event": ["Event ActorOnClicked", "On Clicked"],
+	"signal:pressed": ["On Clicked"],
+	"signal:button_down": ["On Pressed"],
+	"signal:button_up": ["On Released"],
+	"signal:toggled": ["On Check State Changed"],
+	"signal:text_submitted": ["On Text Committed"],
+	"signal:tree_exiting": ["On Destroyed"],
+	"signal:animation_finished": ["On Montage Ended", "On Completed"],
+	"signal:navigation_finished": ["On Move Completed"],
 	"k:custom_event": ["Add Custom Event"],
 	"k:input_action": ["Input Action Event", "Enhanced Input Action"],
 	"k:key_event": ["Keyboard Event", "Key Pressed"],
@@ -39,6 +54,8 @@ const TABLE := {
 	"tpl:add_local_rotation": ["Add Actor Local Rotation", "Add Local Rotation", "Add Relative Rotation"],
 	"tpl:add_world_rotation": ["Add Actor World Rotation", "Add World Rotation"],
 	"tpl:add_rotation_2d": ["Add Actor Local Rotation", "Add Local Rotation", "Add Actor World Rotation"],
+	"tpl:set_place_3d": ["Set Actor Location and Rotation", "Set World Location and Rotation"],
+	"tpl:set_place_2d": ["Set Actor Location and Rotation", "Set World Location and Rotation"],
 	"tpl:look_at_rotation": ["Find Look at Rotation"],
 	"tpl:look_at_rotation_2d": ["Find Look at Rotation"],
 	"call:look_at": ["Set Actor Rotation Look At"],
@@ -47,7 +64,8 @@ const TABLE := {
 
 	# --- actor lifetime and hierarchy
 	"call:queue_free": ["Destroy Actor", "Destroy Component"],
-	"tpl:destroy_node": ["Destroy Actor", "Destroy Component"],
+	"tpl:destroy_node": ["Destroy Actor", "Destroy Component", "Remove from Parent"],
+	"tpl:life_span": ["Set Life Span"],
 	"k:spawn": ["Spawn Actor from Class", "Spawn Actor"],
 	"k:new": ["Construct Object from Class", "Add Component by Class"],
 	"call:add_child": ["Attach Actor To Actor", "Attach Component To Component", "Add Component"],
@@ -63,9 +81,9 @@ const TABLE := {
 	"call:is_queued_for_deletion": ["Is Actor Being Destroyed", "Is Pending Kill"],
 	"k:get_node": ["Get Component by Class", "Component Reference"],
 	"k:self": ["Self", "Get a Reference to Self"],
-	"k:autoload": ["Get Game Instance", "Get Game Mode", "Get Game State", "Get Player Controller"],
+	"k:autoload": ["Get Game Instance", "Get Game Mode", "Get Game State"],
 	"k:cast": ["Cast To"],
-	"k:is_valid": ["Is Valid"],
+	"k:is_valid": ["Is Valid", "Is Not Valid"],
 	"get:name": ["Get Object Name", "Get Display Name"],
 	"get:visible": ["Is Visible", "Get Visible Flag"],
 	"set:visible": ["Set Visibility"],
@@ -78,8 +96,12 @@ const TABLE := {
 	"call:set_physics_process": ["Set Actor Tick Enabled"],
 
 	# --- groups (Unreal tags) and finding things
-	"tpl:get_nodes_in_group": ["Get All Actors with Tag", "Get All Actors of Class"],
-	"tpl:get_first_node_in_group": ["Get Actor of Class", "Get Player Character", "Get Player Pawn"],
+	"tpl:get_nodes_in_group": ["Get All Actors with Tag"],
+	"tpl:get_first_node_in_group": ["Get Actor of Class", "Get Player Character", "Get Player Pawn", "Get Player Controller"],
+	"tpl:all_of_class": ["Get All Actors of Class"],
+	"tpl:apply_damage": ["Apply Damage"],
+	"tpl:radial_damage_3d": ["Apply Radial Damage"],
+	"tpl:radial_damage_2d": ["Apply Radial Damage"],
 	"tpl:add_to_group": ["Add Tag", "Tags"],
 	"tpl:is_in_group": ["Actor Has Tag", "Component Has Tag"],
 
@@ -102,10 +124,58 @@ const TABLE := {
 	"set:angular_velocity": ["Set Physics Angular Velocity"],
 	"call:get_overlapping_bodies": ["Get Overlapping Actors"],
 	"call:get_overlapping_areas": ["Get Overlapping Components"],
-	"call:intersect_ray": ["Line Trace by Channel", "Line Trace", "Raycast"],
-	"call:is_colliding": ["Line Trace by Channel", "Hit Result"],
-	"call:get_collider": ["Break Hit Result", "Hit Actor"],
-	"call:get_collision_point": ["Break Hit Result", "Impact Point"],
+	"call:intersect_ray": ["Raycast"],
+	"call:is_colliding": ["Hit Result"],
+	"call:get_collider": ["Hit Actor"],
+	"call:get_collision_point": ["Impact Point"],
+	"tpl:line_trace_3d": ["Line Trace by Channel", "Line Trace for Objects"],
+	"tpl:line_trace_2d": ["Line Trace by Channel", "Line Trace for Objects"],
+	"tpl:sphere_trace_3d": ["Sphere Trace by Channel", "Sphere Trace for Objects"],
+	"tpl:sphere_trace_2d": ["Sphere Trace by Channel"],
+	"tpl:sphere_overlap_3d": ["Sphere Overlap Actors"],
+	"tpl:sphere_overlap_2d": ["Sphere Overlap Actors"],
+	"tpl:break_hit_3d": ["Break Hit Result"],
+	"tpl:break_hit_2d": ["Break Hit Result"],
+	"tpl:hit_under_cursor": ["Get Hit Result Under Cursor by Channel"],
+	"tpl:debug_line": ["Draw Debug Line"],
+	"tpl:debug_sphere": ["Draw Debug Sphere"],
+	"tpl:set_collision": ["Set Actor Enable Collision", "Set Collision Enabled"],
+	"tpl:set_gravity": ["Set Enable Gravity"],
+	"tpl:set_simulate": ["Set Simulate Physics"],
+
+	# --- sound, effects, camera
+	"tpl:play_sound": ["Play Sound 2D", "Spawn Sound 2D"],
+	"tpl:play_sound_3d": ["Play Sound at Location", "Spawn Sound at Location"],
+	"tpl:play_sound_2d": ["Play Sound at Location", "Spawn Sound at Location"],
+	"tpl:spawn_effect_3d": ["Spawn Emitter at Location", "Spawn System at Location"],
+	"tpl:spawn_effect_2d": ["Spawn Emitter at Location", "Spawn System at Location"],
+	"tpl:dynamic_material": ["Create Dynamic Material Instance"],
+	"call:set_shader_parameter": ["Set Scalar Parameter Value", "Set Vector Parameter Value", "Set Texture Parameter Value"],
+	"set:mesh": ["Set Static Mesh", "Set Skeletal Mesh"],
+	"tpl:camera_shake": ["Play Camera Shake", "Start Camera Shake", "Play World Camera Shake"],
+	"tpl:view_target": ["Set View Target with Blend"],
+	"tpl:camera_3d": ["Get Player Camera Manager"],
+	"tpl:camera_2d": ["Get Player Camera Manager"],
+	"tpl:control_rotation": ["Get Control Rotation", "Get Camera Rotation"],
+	"tpl:look_yaw": ["Add Controller Yaw Input"],
+	"tpl:look_pitch": ["Add Controller Pitch Input"],
+	"tpl:random_reachable": ["Get Random Reachable Point in Radius", "Get Random Point in Navigable Radius"],
+	"set:target_position": ["Simple Move to Location", "AI Move To"],
+
+	# --- screen
+	"tpl:create_widget": ["Create Widget"],
+	"tpl:add_to_viewport": ["Add to Viewport"],
+	"set:value": ["Set Percent"],
+	"tpl:show_mouse": ["Set Show Mouse Cursor"],
+	"tpl:input_mode_game": ["Set Input Mode Game Only"],
+	"tpl:input_mode_ui": ["Set Input Mode UI Only"],
+	"tpl:input_mode_both": ["Set Input Mode Game and UI"],
+	"tpl:mouse_position": ["Get Mouse Position on Viewport"],
+	"tpl:viewport_size": ["Get Viewport Size"],
+	"call:project_ray_origin": ["Deproject Mouse Position to World", "Deproject Screen to World"],
+	"call:project_ray_normal": ["Deproject Mouse Position to World", "Deproject Screen to World"],
+	"call:unproject_position": ["Project World to Screen"],
+	"call:set_process_unhandled_input": ["Disable Input", "Enable Input"],
 
 	# --- game flow
 	"tpl:open_scene": ["Open Level", "Open Level by Name"],
@@ -124,7 +194,24 @@ const TABLE := {
 	"tpl:is_server": ["Has Authority", "Switch Has Authority", "Is Server"],
 	"tpl:call_message": ["Interface Message", "Call Interface Function"],
 	"tpl:implements": ["Does Implement Interface"],
+	"tpl:save_game": ["Save Game to Slot"],
+	"tpl:load_game": ["Load Game from Slot"],
+	"tpl:save_exists": ["Does Save Game Exist"],
+	"tpl:delete_save": ["Delete Game in Slot"],
+	"tpl:time_dilation": ["Set Global Time Dilation"],
+	"tpl:pause_timer": ["Pause Timer by Handle", "Pause Timer by Function Name"],
+	"tpl:unpause_timer": ["Unpause Timer by Handle"],
+	"tpl:timer_active": ["Is Timer Active by Handle", "Does Timer Exist by Handle"],
+	"get:time_left": ["Get Timer Remaining Time by Handle"],
+	"tpl:gd_is_instance_of": ["Class Is Child Of"],
+	"tpl:platform_name": ["Get Platform Name"],
 	"k:delay": ["Delay"],
+	"k:for": ["For Loop with Break"],
+	"k:for_each": ["For Each Loop with Break"],
+	"k:switch": ["Switch on Enum", "Switch on Name"],
+	"k:index": ["Get (a copy)", "Get a Copy", "Get a Ref"],
+	"k:var_inc": ["Increment Int", "Increment Float"],
+	"k:var_dec": ["Decrement Int", "Decrement Float"],
 	"k:emit": ["Call Event Dispatcher", "Broadcast"],
 	"k:bind_signal": ["Bind Event to", "Add Dynamic"],
 	"k:unbind_signal": ["Unbind Event from"],
@@ -132,7 +219,7 @@ const TABLE := {
 	"k:format": ["Format Text", "Append"],
 	"k:expr": ["Math Expression"],
 	"k:select": ["Select", "Select Float", "Select Int"],
-	"k:make_dict": ["Make Map"],
+	"k:make_dict": ["Make Map", "Create Save Game Object"],
 	"k:for_each_dict": ["For Each Loop Map"],
 
 	# --- input
@@ -151,6 +238,15 @@ const TABLE := {
 	"call:stop": ["Stop Animation", "Stop"],
 
 	# --- maths
+	"op:==": ["Equal (Object)", "Equal Object", "Equal (Class)"],
+	"op:!=": ["Not Equal (Object)", "Not Equal Object"],
+	"call:lerp": ["Lerp (Vector)", "Lerp Vector", "V Lerp", "Lerp (Linear Color)"],
+	"tpl:lerp_rotation": ["Lerp (Rotator)", "Lerp Rotator", "R Lerp"],
+	"tpl:make_rotator": ["Make Rotator"],
+	"tpl:break_rotator": ["Break Rotator"],
+	"tpl:random_bool": ["Random Bool"],
+	"tpl:random_unit_3d": ["Random Unit Vector"],
+	"tpl:random_unit_2d": ["Random Unit Vector"],
 	"util:lerp": ["Lerp", "Lerp Float"],
 	"util:lerpf": ["Lerp", "Lerp Float", "F Interp To"],
 	"util:move_toward": ["F Interp To Constant", "F Interp Constant To"],
@@ -240,6 +336,12 @@ static func key_for(kind: String, p: Dictionary) -> String:
 			return "set:" + String(p.get("prop", ""))
 		"call", "bcall":
 			return "call:" + String(p.get("method", ""))
+		"signal_event":
+			return "signal:" + String(p.get("signal", ""))
+		"var_inc":
+			return "k:var_inc" if int(p.get("by", 1)) > 0 else "k:var_dec"
+		"math", "op":
+			return "op:" + String(p.get("op", ""))
 		"util":
 			return "util:" + String(p.get("name", ""))
 		"tpl":
@@ -249,7 +351,10 @@ static func key_for(kind: String, p: Dictionary) -> String:
 
 ## Unreal display names for an action, or an empty array.
 static func names_for(kind: String, p: Dictionary) -> Array:
-	return TABLE.get(key_for(kind, p), [])
+	var names: Array = TABLE.get(key_for(kind, p), [])
+	if kind in ["bind_signal", "__assign"]:   # (an event of another node: its own Unreal name leads here too)
+		return TABLE.get("signal:" + String(p.get("signal", "")), []) + names
+	return names
 
 
 ## Text to add to an action's search string: each name with its spaces and run together ("get actor location getactorlocation").

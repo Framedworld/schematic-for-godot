@@ -57,6 +57,14 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Game Instance / singletons | done | Autoload nodes appear as `Autoloads` references |
 | Open Level, Quit Game, Set Game Paused | done | SceneTree |
 | Spawn Actor | done | Spawn Scene (PackedScene): added to the running scene, or attached to a wired Parent |
+| Line Trace, Sphere Trace, Sphere Overlap, Hit Result Under Cursor | done | 3D and 2D; the result goes into Break Hit Result |
+| Draw Debug Line / Sphere | done | 3D |
+| Apply Damage, Apply Radial Damage, Event AnyDamage | done | Calls `take_damage(amount)` on what has it |
+| Play Sound 2D / at Location, Spawn Emitter at Location | done | Play Sound, Play Sound at Location, Spawn Effect at Location: no player node needed |
+| Save Game to Slot, Load Game from Slot | done | A dictionary, in `user://` |
+| Create Widget, Add to Viewport, Set Input Mode | done | UI Only shows the mouse; keys still reach the game unless it is paused |
+| Camera Shake, Set View Target with Blend | done | The blend is 3D only |
+| Crouch, Event Possessed, Execute Console Command | not here | Godot has nothing they would stand for |
 | Destroy Actor | done | Destroy Node (`queue_free`) |
 | Move Component To / simple interpolation | done | Tween Property (latent) |
 | Custom nodes from plugins (UK2Node) | done | `BPRegistry.register_template()` |

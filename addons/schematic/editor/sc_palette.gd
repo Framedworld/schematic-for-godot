@@ -16,6 +16,7 @@ const RED := Color(1.0, 0.36, 0.3)
 const GREY := Color(0.85, 0.85, 0.85)
 
 var _title: Label
+var other_dimension := ""   # "(2d)" in a 3D schematic, "(3d)" in a 2D one: those nodes are listed after their twins
 var _context: CheckBox
 var _search: LineEdit
 var _tree: Tree
@@ -145,11 +146,16 @@ func _fill() -> void:
 		if via != "" and not l.contains(q):
 			act = act.duplicate()
 			act["via"] = via
+		# (the name on the node comes before another node's Unreal name, and of a pair for 2D and 3D the one this
+		# schematic is, first)
+		var bonus := -3000 if l == q else (-2000 if exact_alias else 0)
+		if other_dimension != "" and l.ends_with(other_dimension):
+			bonus += 400
 		if act.get("pri", false) or act.k in ["branch", "sequence", "for", "for_each", "while", "delay", "print", "tpl", "__promote"]:
 			score = maxi(score - 1, 0) if score > 0 else 0
-			scored.append([score * 1000 + mini(l.length(), 999) - 500 - (2000 if exact_alias else 0), act])
+			scored.append([score * 1000 + mini(l.length(), 999) - 500 + bonus, act])
 			continue
-		scored.append([score * 1000 + mini(l.length(), 999) - (2000 if exact_alias else 0), act])
+		scored.append([score * 1000 + mini(l.length(), 999) + bonus, act])
 	scored.sort_custom(func(a, b): return a[0] < b[0] if a[0] != b[0] else String(a[1].l) < String(b[1].l))
 	# Unreal lists search hits under their category. Categories appear in order of their best hit.
 	var heads := {}
@@ -169,6 +175,12 @@ func _fill() -> void:
 	var first := first_leaf()
 	if first:
 		first.select(0)
+	elif _context.button_pressed:
+		var hint := _tree.create_item(root)
+		hint.set_text(0, "Nothing here. Untick Context Sensitive to search every class.")
+		hint.set_selectable(0, false)
+		hint.set_selectable(1, false)
+		hint.set_custom_color(0, Color(1, 1, 1, 0.6))
 
 
 ## First selectable action in the tree (skips category headers).
