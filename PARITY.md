@@ -36,7 +36,7 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Increment / Decrement (++ / --) | done | Per numeric variable |
 | Keyboard key events | done | Keyboard <Key> nodes; Input Action events remain the recommended route |
 | Enum literals | done | Engine class enums and global enums as constants |
-| Delay, Retriggerable Delay, timers | done | Set Timer by Event returns a Godot `Timer` |
+| Delay, Retriggerable Delay, timers | done | Set Timer by Event returns a Godot `Timer`. A placed Delay stands still while the game is paused (Runs While Paused in Details) |
 | Timelines | done | Float/Vector/Color tracks and event tracks. Float tracks have a curve editor in Details: drag keys, double-click to add, right-click or Delete to remove. Vector and colour keys are edited as values |
 | Cast (impure and pure), IsValid | done | Right-click a cast > Convert to Pure Cast |
 | Make/Break struct, split struct pins | done | Right-click a node > Split Struct Pin for vectors, colours and quaternions (inputs and outputs) |
@@ -56,7 +56,7 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Get All Actors With Tag / Of Class | done | Groups: Get All Nodes In Group, Get First Node In Group |
 | Game Instance / singletons | done | Autoload nodes appear as `Autoloads` references |
 | Open Level, Quit Game, Set Game Paused | done | SceneTree |
-| Spawn Actor | done | Spawn Scene (PackedScene) |
+| Spawn Actor | done | Spawn Scene (PackedScene): added to the running scene, or attached to a wired Parent |
 | Destroy Actor | done | Destroy Node (`queue_free`) |
 | Move Component To / simple interpolation | done | Tween Property (latent) |
 | Custom nodes from plugins (UK2Node) | done | `BPRegistry.register_template()` |

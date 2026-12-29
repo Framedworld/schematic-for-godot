@@ -194,7 +194,7 @@ static func build(id: String, cls_name := "") -> Dictionary:
 # ---------------------------------------------------------------- small building helpers
 
 static func _n(g: Dictionary, kind: String, x: float, y: float, p := {}, d := {}) -> Dictionary:
-	var n := Model.add_node(g, kind, Vector2(x, y), p)
+	var n := Model.add_node(g, kind, Vector2(x, y), R.placed(kind, p.duplicate()))
 	n.d = d
 	return n
 
@@ -481,7 +481,7 @@ static func _spawner(bp: Dictionary, g: Dictionary, three: bool) -> void:
 	_w(g, scene_a, "value", ok, "obj")
 	_w(g, ok, "valid", spawn, "exec")
 	_w(g, scene_b, "value", spawn, "scene")
-	_frame(g, "Spawn one as a child of this node (set Scene in the Inspector)", 40, 450, 1040, 400)
+	_frame(g, "Spawn one where this node is (set Scene in the Inspector)", 40, 450, 1040, 400)
 
 
 # ---------------------------------------------------------------- game rules and UI

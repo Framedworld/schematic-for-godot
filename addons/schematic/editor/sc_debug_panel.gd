@@ -38,6 +38,7 @@ var _files: Dictionary = {}       # path -> PackedStringArray of the script's li
 var _stack: Tree
 var _vars: Tree
 var _add: LineEdit
+var why := ""   # why the game stopped, when that is an error we have plain words for
 var _hint: Label
 
 
@@ -137,10 +138,33 @@ func breaked(id: int, can_debug: bool) -> void:
 	editor.debug_panel_changed()
 
 
+## Why the game stopped, in Godot's words ("Breakpoint" for one).
+func stopped_because(id: int, text: String) -> void:
+	why = plain_reason(text)
+	if why != "" and (id == session_id or not paused):
+		editor.toast(why)
+	_fill()
+
+
+## An error that stops a running game, the way Unreal words it, or "" for one that needs no other words.
+static func plain_reason(text: String) -> String:
+	if text.contains("previously freed") or text.contains("freed object"):
+		return "Accessed None: this uses something that has been destroyed. Check it with Is Valid first."
+	if text.contains("'Nil'") or text.contains("null value") or text.contains("null instance"):
+		return "Accessed None: a reference this node uses is empty. Set it before this runs, or check it with Is Valid first."
+	if text.begins_with("Out of bounds get index") or text.begins_with("Out of bounds set index"):
+		return "Index out of range: the array has no item %s. Check with Is Valid Index first." % text.get_slice("'", 1) if text.contains("'") \
+			else "Index out of range: the array has no such item. Check with Is Valid Index first."
+	if text.begins_with("Division by zero") or text.begins_with("Modulo by zero"):
+		return "Divide by zero. The Safe Divide node gives 0 instead."
+	return ""
+
+
 func resumed(id: int) -> void:
 	if id != session_id:
 		return
 	paused = false
+	why = ""
 	_pending = {}
 	if stepping.is_empty():
 		_after_resume()
@@ -570,10 +594,13 @@ func _fill() -> void:
 	if _hint:
 		if not paused:
 			_hint.text = "Values appear when the game stops at a breakpoint."
+		elif why != "":
+			_hint.text = why
 		elif not _attached.has(session_id):
 			_hint.text = "Waiting for a stop inside a function that has a self."
 		else:
 			_hint.text = ""
+		_hint.add_theme_color_override("font_color", Color("#ff8a7a") if paused and why != "" else Color(1, 1, 1, 0.5))
 
 
 func _group(root: TreeItem, text: String) -> TreeItem:

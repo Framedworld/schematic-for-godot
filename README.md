@@ -215,6 +215,14 @@ that line.
 - `Sequence` does not wait for latent work started by an earlier pin.
 - `Delay` ignores re-triggers while pending; `Retriggerable Delay` restarts.
 - `Do Once`, `Do N`, `Flip Flop`, `Gate` keep state per instance and per node.
+- Nodes placed in the editor do what the Unreal node of that name does, in plain GDScript that needs no addon: `Delay`
+  stands still while the game is paused, `Spawn Scene` adds to the running scene instead of under the spawner, `Set` copies
+  an array or dictionary, `Is Valid` is false as soon as `Destroy Node` was called, casting something destroyed runs
+  `Cast Failed`, an `InputAction` counts one press per squeeze of a trigger, and a rigid body's hit event turns on its
+  contact monitor. Each is a checkbox in Details. Graphs saved before, and converted scripts, keep the behaviour they had.
+- `String + number` joins them, and `%` works on floats. Rotations come in degrees under their Unreal names; the ones in
+  radians say so.
+- An error that stops the game is also said in Unreal's words in the debug panel (*Accessed None*, *Index out of range*).
 - Latent nodes are rejected inside function graphs.
 - **Data**: a Schematic of type **Data Asset** (New Schematic > Data Asset, or Class Settings > Schematic Type) is a
   structure of fields, like an Unreal struct; graphs get Make and Break nodes for it. A **Data Table** (FileSystem >
@@ -367,6 +375,8 @@ godot --headless --path . --script res://tests/test_sync.gd        # a script sp
 godot --headless --path . --script res://tests/test_reimport.gd    # a hand-edited file brought back into its graph, function by function
 godot --headless --path . --script res://tests/test_hardening.gd   # damaged or newer graph data, saving, kept originals, Show Flow changing nothing
 godot --headless --path . --script res://tests/test_generated.gd   # what the generated code does when it runs: Timelines, split pins, name clashes, event names
+godot --headless --path . --script res://tests/test_unreal.gd      # placed nodes do what their Unreal namesakes do, saved ones what they always did
+godot --path . --editor -- --sc-selftest=res://tests/shot_unreal.gd # the same in the editor, and errors in Unreal's words; it plays scenes, so it needs a display
 godot --headless --path . --script res://tests/test_beats.gd       # functions whose nodes start beats: jumps, hubs, named starts, long branching
 godot --headless --path . --script res://tests/test_dialogue.gd    # Say and Choice: the code, every way through, 400 random conversations, code back to nodes
 godot --headless --path . --script res://tests/test_dialogue_demo.gd # plays demo/dialogue through every answer, with keys and with the mouse
