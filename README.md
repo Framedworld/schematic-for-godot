@@ -180,12 +180,14 @@ other projects and are not in the repository.
 | Unreal | Here |
 |---|---|
 | Right-click graph / Tab | Action menu (search, categories, Context Sensitive toggle) |
+| Right-drag / middle-drag | Move around the graph |
+| Play | The play button in the Schematic toolbar compiles, saves the scene and plays it |
 | Drag off a pin | Context-filtered action menu; new node is auto-wired |
 | My Blueprint | **Members** lists graphs, Functions (+ Override), Variables, Event Dispatchers, Local Variables |
 | Components | **Scene nodes** lists the nodes under the schematic's node: drag in for a reference, right-click for signal events |
 | Details | Variable / function / node / class settings |
 | Compile | Compile button, F7, or Ctrl+S (also runs before Play). Errors appear on nodes and in Compiler Results |
-| B / S / D / F / G / O / N / P + click | Branch / Sequence / Delay / ForEach / Gate / DoOnce / IsValid / Print |
+| B / S / D / F / G / O / N / M / P + click | Branch / Sequence / Delay / ForEach / Gate / DoOnce / DoN / MultiGate / Event Ready (BeginPlay) |
 | C | Comment box around selection |
 | F9 | Toggle a breakpoint on the selected node; the game pauses on that node and the graph jumps to it |
 | F10 / F11 / Alt+F11 while paused | Step Over / Step Into / Step Out, one node at a time |
@@ -383,6 +385,7 @@ godot --headless --path . --script res://tests/test_generated.gd   # what the ge
 godot --headless --path . --script res://tests/test_unreal.gd      # placed nodes do what their Unreal namesakes do, saved ones what they always did
 godot --headless --path . --script res://tests/test_unreal_nodes.gd # every node of core/sc_unreal.gd is accepted by Godot, and run
 godot --path . --editor -- --sc-selftest=res://tests/shot_unreal.gd # the same in the editor, and errors in Unreal's words; it plays scenes, so it needs a display
+godot --path . --editor -- --sc-selftest=res://tests/shot_habits.gd # right-drag, right-click, the quick keys and what Play saves; it plays a scene, so it needs a display
 godot --headless --path . --script res://tests/test_beats.gd       # functions whose nodes start beats: jumps, hubs, named starts, long branching
 godot --headless --path . --script res://tests/test_dialogue.gd    # Say and Choice: the code, every way through, 400 random conversations, code back to nodes
 godot --headless --path . --script res://tests/test_dialogue_demo.gd # plays demo/dialogue through every answer, with keys and with the mouse

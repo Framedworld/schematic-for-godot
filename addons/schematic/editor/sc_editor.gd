@@ -186,9 +186,7 @@ func build_ui() -> void:
 	_defaults_btn.toggle_mode = true
 	bar.add_child(_defaults_btn)
 	bar.add_child(_tool_sep())
-	var play := _tool("", "MainPlay", "Play the current scene (compiles first)", func():
-		save_all()
-		EditorInterface.play_current_scene())
+	var play := _tool("", "MainPlay", "Play the current scene (compiles and saves first)", play_scene)
 	play.add_theme_color_override("icon_normal_color", Color(0.35, 0.9, 0.4))
 	play.add_theme_color_override("icon_hover_color", Color(0.5, 1.0, 0.55))
 	bar.add_child(play)
@@ -1086,6 +1084,25 @@ func commit_typing() -> void:
 	at.release_focus()
 	if is_instance_valid(at) and at.is_inside_tree() and not at.is_queued_for_deletion() and at.is_visible_in_tree():
 		at.grab_focus()
+
+
+## Play: the game runs the files on disk, so the schematics are compiled and the scene is saved first. (Godot saves it
+## only with Save Before Running on; without that a schematic just attached would not be in the game.)
+func play_scene() -> void:
+	save_all()
+	var scene := EditorInterface.get_edited_scene_root()
+	if scene == null:
+		toast("There is no scene open to play. Open or make one first.")
+		return
+	if scene.scene_file_path == "":
+		toast("This scene has no file yet. Save it (Ctrl+S in the 2D or 3D view), then press Play.")
+		return
+	var unsaved := true
+	if EditorInterface.has_method(&"get_unsaved_scenes"):   # (newer than Godot 4.6: there it is always saved)
+		unsaved = scene.scene_file_path in EditorInterface.call(&"get_unsaved_scenes")
+	if unsaved and EditorInterface.save_scene() != OK:
+		toast("The scene could not be saved, so the game may run without your last changes.")
+	EditorInterface.play_current_scene()
 
 
 func save_all() -> void:
