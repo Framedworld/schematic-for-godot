@@ -49,7 +49,7 @@ func run(p: EditorPlugin) -> void:
 		"beginplay": ["Event Ready"], "event begin play": ["Event Ready"], "tick": ["Event Process"], "event tick": ["Event Process"],
 		"endplay": ["Event Exit Tree"],
 		"getactorlocation": ["Get Global Position"], "set actor location": ["Set Global Position"],
-		"get actor rotation": ["Get Global Rotation", "Get Global Rotation Degrees"], "setactorscale3d": ["Set Scale"],
+		"get actor rotation": ["Get Global Rotation Degrees"], "setactorscale3d": ["Set Scale"],
 		"destroy actor": ["Destroy Node", "Queue Free"], "spawnactorfromclass": ["Spawn Scene (3D)", "Spawn Scene (2D)"],
 		"get all actors with tag": ["Get All Nodes In Group"], "open level": ["Open Scene (by Path)"],
 		"settimerbyevent": ["Set Timer by Event"], "get world delta seconds": ["Get World Delta Seconds"],

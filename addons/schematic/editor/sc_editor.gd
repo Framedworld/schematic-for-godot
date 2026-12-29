@@ -4299,6 +4299,7 @@ func _node_details(g: Dictionary, n: Dictionary) -> void:
 			_row("Function / Event", _line(String(p.get("fn", "")), func(t: String): mutate("Change Event", func(): p["fn"] = t)))
 		"signal_event":
 			_row("Node Path", _line(String(p.get("path", ".")), func(t: String): mutate("Edit Node Path", func(): p["path"] = t)))
+	_expected_row(n)
 	if n.kind != "comment":
 		if d.pure and not (n.kind == "reroute" and String(p.get("t", "")) == "exec"):
 			# (a value node is written inside the line of the node that reads it: no line of its own to carry a comment)
@@ -4329,6 +4330,59 @@ func _node_details(g: Dictionary, n: Dictionary) -> void:
 		_note("Latent node: execution continues from its output later.")
 	elif d.latent:
 		_note("Latent node: execution continues from its output later. Only usable in the Event Graph.")
+
+
+## The checkbox of what R.placed() gives a node: on, it does what the Unreal node of that name does; off, what the plain
+## line of GDScript does.
+func _expected_row(n: Dictionary) -> void:
+	var p: Dictionary = n.p
+	var flag := ""
+	var label := ""
+	var tip := ""
+	var flipped := false
+	match String(n.kind):
+		"delay", "retriggerable_delay":
+			flag = "pausable"
+			flipped = true
+			label = "Runs While Paused"
+			tip = "Off: the countdown stands still while the game is paused, as in Unreal. On: it goes on (for a pause menu)."
+		"spawn":
+			flag = "world"
+			label = "Add to the Scene"
+			tip = "On: with no Parent wired, the new node is added to the running scene and stays where it is put. Off: it becomes a child of this node and moves with it."
+		"var_set", "local_set", "set_prop":
+			var pins: Array = R.describe(n, doc.bp, cur_graph()).ins.filter(func(pin): return pin.id == "value")
+			if pins.is_empty() or not R.is_container(String(pins[0].type)):
+				return
+			flag = "copy"
+			label = "Copy the Contents"
+			tip = "On: this gets a copy, as in Unreal. Off: both names mean the same one, so a change to either is a change to both."
+		"is_valid":
+			flag = "live"
+			label = "Being Destroyed Is Not Valid"
+			tip = "On: a node counts as gone from the moment Destroy Node is called on it. Off: until the end of that frame it is still valid."
+		"cast":
+			flag = "live"
+			label = "Destroyed Object Fails"
+			tip = "On: casting an object that has been destroyed runs Cast Failed. Off: it stops the game with an error."
+		"input_action":
+			flag = "once"
+			label = "Once per Press"
+			tip = "On: squeezing a trigger or pushing a stick runs Pressed once. Off: it runs again for every small move past the deadzone. Keys and buttons are the same either way."
+		"signal_event":
+			if not R.reports_contacts(String(p.get("cls", "")), String(p.get("signal", ""))):
+				return
+			flag = "contacts"
+			label = "Turn On Contact Monitor"
+			tip = "A rigid body only reports what it hits with Contact Monitor on and Max Contacts Reported above 0. On: this event sets both when the game starts."
+	if flag == "":
+		return
+	_row(label, _check_box(bool(p.get(flag, false)) != flipped, func(on):
+		mutate("Toggle " + label, func():
+			if bool(on) != flipped:
+				p[flag] = true
+			else:
+				p.erase(flag))), tip)
 
 
 ## Whether a call can be told to wait: one of a function of this schematic that takes time, or of anything whose code
@@ -4485,6 +4539,11 @@ func _rename_member(kind: String, old: String, new_text: String) -> void:
 		return
 	if Model.member_names(doc.bp).has(nn):
 		toast("'%s' is already used in this schematic" % nn)
+		_refresh_details()
+		return
+	var problem := R.name_problem(doc.bp, kind, nn)
+	if problem != "":
+		toast("%s. Try '%s'" % [problem, Model.unique_name(R.free_name(nn), Model.member_names(doc.bp))])
 		_refresh_details()
 		return
 	mutate("Rename " + old, func(): Rename.member(doc.bp, kind, old, nn, int(doc.graph_id)))

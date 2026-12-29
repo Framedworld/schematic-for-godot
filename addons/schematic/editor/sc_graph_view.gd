@@ -851,7 +851,7 @@ func spawn(kind: String, params: Dictionary, gpos: Vector2, ctx: Dictionary = {}
 					p = {"t": "int", "enum": ctx.pin.enum, "cases": []}
 					for v in R.enum_values(ctx.pin.enum):
 						p.cases.append([String(v[0]).capitalize(), str(int(v[1]))])
-		var n := Model.add_node(graph, kind, gpos, p)
+		var n := Model.add_node(graph, kind, gpos, R.placed(kind, p))
 		new_id[0] = int(n.id)
 		if ctx.is_empty():
 			return
@@ -910,6 +910,8 @@ func _promote(gpos: Vector2, ctx: Dictionary) -> void:
 		return
 	var pin: Dictionary = ctx.pin
 	var base := T.ident(String(pin.name).strip_edges().replace(" ", "_")) if String(pin.name).strip_edges() != "" else "NewVar"
+	if R.name_problem(bp, "var", base) != "":
+		base = R.free_name(base)
 	var vname := Model.unique_name(base if base != "_" else "NewVar", Model.member_names(bp))
 	var apply := func():
 		var vtype := String(pin.type)
@@ -918,7 +920,7 @@ func _promote(gpos: Vector2, ctx: Dictionary) -> void:
 			var src_node := Model.find_node(graph, int(ctx.node))
 			def = String(src_node.get("d", {}).get(pin.id, pin.get("def", "")))
 		bp.variables.append({"name": vname, "type": vtype, "default": def, "export": false, "category": "", "tooltip": ""})
-		var n := Model.add_node(graph, "var_set" if ctx.out else "var_get", gpos, {"name": vname})
+		var n := Model.add_node(graph, "var_set" if ctx.out else "var_get", gpos, R.placed("var_set" if ctx.out else "var_get", {"name": vname}))
 		if ctx.out:
 			add_wire(int(ctx.node), pin, int(n.id), {"id": "value", "type": vtype})
 		else:

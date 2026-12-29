@@ -258,7 +258,11 @@ func _compile_once(schematic: Dictionary) -> String:
 							continue
 						var fn := "__ia_%s_%s" % [T.ident(act), edge]
 						if _block(fn, "func %s() -> void:" % fn, n, edge):
-							_input_pre.append([1, "if event.is_action_%s(&\"%s\"):" % [edge, act.c_escape()], _gid, n.id])
+							if n.p.get("once", false):
+								_action_helper(int(n.id))
+								_input_pre.append([1, "if %s(event, &\"%s\", %s):" % [ACTION_HELPER, act.c_escape(), "true" if edge == "pressed" else "false"], _gid, n.id])
+							else:
+								_input_pre.append([1, "if event.is_action_%s(&\"%s\"):" % [edge, act.c_escape()], _gid, n.id])
 							_input_pre.append([2, "%s()" % fn, _gid, n.id])
 				"signal_event":
 					if not is_node and n.p.get("path", ".") != ".":
@@ -268,6 +272,10 @@ func _compile_once(schematic: Dictionary) -> String:
 					var fn := String(signal_names["%d:%d" % [int(g.id), int(n.id)]])
 					if _block(fn, "func %s(%s) -> void:" % [fn, _param_list(n.p.get("args", []))], n, "then"):
 						var src := "" if path == "." else "get_node(^\"%s\")." % path.c_escape()
+						if n.p.get("contacts", false) and R.reports_contacts(String(n.p.get("cls", "")), String(n.p.signal)):
+							# (a rigid body says nothing about what it hits until it is told to)
+							for l in ["%scontact_monitor = true", "%smax_contacts_reported = maxi(%smax_contacts_reported, 4)"]:
+								_ready_pre.append([1, l.replace("%s", src), _gid, n.id])
 						_ready_pre.append([1, "%s%s.connect(%s)" % [src, n.p.signal, fn], _gid, n.id])
 
 	_lambda_functions()
@@ -2871,7 +2879,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 				return _follow(id, "then")
 			var prop_change := _member_change(n, scope)
 			if prop_change.is_empty():
-				_line(ind, "%s = %s" % [_prop_expr(n, scope), _in(n, "value", scope)], id)
+				_line(ind, "%s = %s" % [_prop_expr(n, scope), _copied(n, _in(n, "value", scope))], id)
 			else:
 				_line(ind, "%s.%s = %s" % [_prop_expr(n, scope), prop_change[0], prop_change[1]], id)
 			return _follow(id, "then")
@@ -2887,7 +2895,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 				return _follow(id, "then")
 			var var_change := _member_change(n, scope)
 			if var_change.is_empty():
-				_line(ind, "%s = %s" % [set_name, _in(n, "value", scope)], id)
+				_line(ind, "%s = %s" % [set_name, _copied(n, _in(n, "value", scope))], id)
 			else:
 				_line(ind, "%s.%s = %s" % [set_name, var_change[0], var_change[1]], id)
 			return _follow(id, "then")
@@ -2961,6 +2969,9 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 		"spawn":
 			var v := _ovar(n)
 			var scls := _out_type(n, "ret")
+			if p.get("world", false) and not _inw.has("%d:parent" % id):
+				_spawn_in_scene(n, v, scls, ind, scope)
+				return _follow(id, "then")
 			var inst := "(%s as PackedScene).instantiate()" % _in(n, "scene", scope)
 			_decl(v, scls, inst if (scls == "Node" or T.hint(scls) == "") else "%s as %s" % [inst, scls], ind, id, scope)
 			for pi in _whole_ins(n):
@@ -3171,7 +3182,13 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 					_sub(id, "then", ind + 1, scope)
 			return STOP
 		"is_valid":
-			_line(ind, "if is_instance_valid(%s):" % _in(n, "obj", scope), id)
+			var checked := _in(n, "obj", scope)
+			if p.get("live", false) and _inw.has("%d:obj" % id):
+				# (destroying a node takes effect at the end of the frame; until then it only says that it is going)
+				checked = _held_once(checked, "checked_%d" % id, ind, id, scope)
+				_line(ind, "if is_instance_valid(%s) and not %s.is_queued_for_deletion():" % [checked, checked], id)
+			else:
+				_line(ind, "if is_instance_valid(%s):" % checked, id)
 			_sub(id, "valid", ind + 1, scope)
 			if _wired_out(id, "invalid"):
 				_line(ind, "else:", id)
@@ -3182,7 +3199,13 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			if not _inw.has("%d:obj" % id):
 				_err(_gid, id, "Cast needs an Object input")
 				return STOP
-			_decl(v, String(p.cls), "%s as %s" % [_in(n, "obj", scope), p.cls], ind, id, scope)
+			var given := _in(n, "obj", scope)
+			if p.get("live", false):
+				# (casting something that has been destroyed stops the game: it is a failed cast instead)
+				given = _held_once(given, "given_%d" % id, ind, id, scope)
+				_decl(v, String(p.cls), "%s as %s if is_instance_valid(%s) else null" % [given, p.cls, given], ind, id, scope)
+			else:
+				_decl(v, String(p.cls), "%s as %s" % [given, p.cls], ind, id, scope)
 			_line(ind, "if %s != null:" % v, id)
 			_sub(id, "then", ind + 1, scope)
 			if _wired_out(id, "fail"):
@@ -3289,7 +3312,8 @@ func _data_outs(d: Dictionary) -> Array:
 ## Await the signal on its own so freeing the owner during a delay releases the temporary SceneTreeTimer on 4.6.
 func _await_timeout(n: Dictionary, ind: int, scope: Dictionary) -> void:
 	var signal_name := "__delay_timeout_%d_%d" % [_gid, int(n.id)]
-	_decl(signal_name, "Signal", "%s.create_timer(%s).timeout" % [_tree(), _in(n, "duration", scope)], ind, int(n.id), scope)
+	_decl(signal_name, "Signal", "%s.create_timer(%s%s).timeout" % [_tree(), _in(n, "duration", scope),
+		", false" if n.p.get("pausable", false) else ""], ind, int(n.id), scope)
 	_line(ind, "await " + signal_name, int(n.id))
 
 
@@ -3737,7 +3761,11 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 			var op := String(p.op)
 			if String(p.get("r", "")) == "":
 				return "(%s%s)" % ["not " if op == "not" else op.trim_prefix("unary"), _in(src, "a", scope)]
-			return "(%s %s %s)" % [_in(src, "a", scope), op, _in(src, "b", scope)]
+			var left := _in(src, "a", scope)
+			var right := _in(src, "b", scope)
+			if op in COMPARES:
+				_check_comparable(int(src.id), [_known_type(src, _pin_in(src, "a")), _known_type(src, _pin_in(src, "b"))])
+			return "(%s %s %s)" % [left, op, right]
 		"ctor":
 			var args := PackedStringArray()
 			for pi in _whole_ins(src):
@@ -3800,8 +3828,22 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 			if mop == "not":
 				return "(not %s)" % _in(src, "a0", scope)
 			var parts := PackedStringArray()
+			var part_types := []
 			for pi in _whole_ins(src):
 				parts.append(_in(src, pi.id, scope))
+				part_types.append(_known_type(src, pi))
+			if mop == "+" and part_types.any(func(t): return t in ["String", "StringName"]):
+				# GDScript only joins texts: a number, a vector or an object is made one first, as in Unreal
+				for i in parts.size():
+					if not part_types[i] in ["String", "StringName", "any", ""]:
+						parts[i] = "str(%s)" % parts[i]
+			elif mop == "%" and part_types.any(func(t): return t == "float") and part_types.all(func(t): return t in ["int", "float"]):
+				var rest := parts[0]   # (% takes whole numbers only)
+				for i in range(1, parts.size()):
+					rest = "fmod(%s, %s)" % [rest, parts[i]]
+				return rest
+			elif mop in COMPARES:
+				_check_comparable(int(src.id), part_types)
 			return "(%s)" % (" %s " % mop).join(parts)
 		"format":
 			var fargs := PackedStringArray()
@@ -3822,9 +3864,12 @@ func _out_expr(src: Dictionary, pin: String, scope: Dictionary, consumer: int) -
 			return "__sc_make_%s(%s)" % [mcls, ", ".join(margs)]
 		"cast", "new", "spawn", "table_row":
 			if src.kind == "cast" and p.get("pure", false):
-				var cast_expr := "(%s as %s)" % [_in(src, "obj", scope), p.cls]
+				var cast_from := _in(src, "obj", scope)
+				var cast_expr := "(%s as %s)" % [cast_from, p.cls]
+				if p.get("live", false) and cast_from != "null" and _re_reference.search(cast_from) != null:
+					cast_expr = "(%s as %s if is_instance_valid(%s) else null)" % [cast_from, p.cls, cast_from]
 				return cast_expr if pin == "as" else "(%s != null)" % cast_expr
-			if src.kind == "new" and _inline.has(int(src.id)):
+			if src.kind in ["new", "spawn"] and _inline.has(int(src.id)):
 				return String(_inline[int(src.id)])
 			return _scoped(_ovar(src), src, scope, consumer)
 		"call", "bcall", "util", "call_parent", "dyn_call":
@@ -3878,6 +3923,152 @@ func _tpl_subs(n: Dictionary, t: Dictionary, scope: Dictionary) -> Dictionary:
 			lines.append([int(l[0]), String(l[1]), 0, 0])
 		_helpers[String(t.helper[0])] = [String(t.helper[1]), lines]
 	return subs
+
+
+# ---------------------------------------------------------------- what an Unreal user expects
+# A node placed in the editor carries a flag for each of these (R.placed()). Without it the node is written as it
+# always was, so a saved graph and a converted script keep the behaviour they have.
+
+const COMPARES := ["==", "!=", "<", ">", "<=", ">="]
+const ACTION_HELPER := "__sc_action_changed"
+const SPAWN_HELPER := "__sc_spawn"
+
+var _re_reference := RegEx.create_from_string("^" + T.NAME_RE + "(\\." + T.NAME_RE + "|\\[[^\\[\\]()]*\\])*$")
+
+
+## An expression that can be written twice: itself when it only names something, else a variable that holds it.
+func _held_once(expr: String, name: String, ind: int, id: int, scope: Dictionary) -> String:
+	if _re_reference.search(expr) != null and expr != "null":
+		return expr
+	_decl(name, "any", expr, ind, id, scope)
+	return "__%s_g%d" % [name, _gid] if _hoist.has("%d:%s" % [_gid, name]) else name
+
+
+## Setting an array or a dictionary from another one copies it, as in Unreal. (GDScript would have both names mean the
+## same one.) What a node has just made needs no copy; what a function of the project returns may be an array that
+## something else goes on using.
+func _copied(n: Dictionary, expr: String) -> String:
+	if not bool(n.p.get("copy", false)):
+		return expr
+	var w: Array = _inw.get("%d:value" % int(n.id), [])
+	if w.is_empty() or not R.is_container(_out_type(_nodes[w[0]], String(w[1]))):
+		return expr
+	if _re_reference.search(expr) != null:
+		return expr + ".duplicate()"
+	var src: Dictionary = _nodes[w[0]]
+	while String(src.kind) == "reroute" and _inw.has("%d:i" % int(src.id)):
+		src = _nodes[_inw["%d:i" % int(src.id)][0]]
+	if _makes_new(src):
+		return expr
+	return ("(%s).duplicate()" if bool(src.p.get("unbracketed", false)) or expr.begins_with("await ") else "%s.duplicate()") % expr
+
+
+## True for a node whose array or dictionary is a new one each time: nothing else can be holding it.
+func _makes_new(src: Dictionary) -> bool:
+	match String(src.kind):
+		"make_array", "make_dict", "ctor", "bcall", "util", "math", "op":
+			return true
+		"tpl":
+			return not (src.p.get("t") is Dictionary or R.Kits._kit_ids.has(String(src.p.get("id", ""))))   # (a kit may hand out a list of its own)
+		"call":
+			return ClassDB.class_exists(String(src.p.get("type", "")))
+	return false
+
+
+## The type a value pin really carries: that of what is wired to it, or of the literal typed into it.
+func _known_type(n: Dictionary, pin: Dictionary) -> String:
+	var key := "%d:%s" % [int(n.id), pin.id]
+	if _inw.has(key):
+		var w: Array = _inw[key]
+		var src: Dictionary = _nodes[w[0]]
+		if String(src.kind) == "reroute":
+			return _known_type(src, _pin_in(src, "i"))
+		return _out_type(src, String(w[1]))
+	if String(pin.type) != "any":
+		return String(pin.type)
+	var lit := String(n.d.get(pin.id, pin.get("def", "")))
+	if lit == "":
+		return "any"
+	if lit.is_valid_int():
+		return "int"
+	if lit.is_valid_float():
+		return "float"
+	if lit in ["true", "false"]:
+		return "bool"
+	return "String" if lit.begins_with("\"") else "any"
+
+
+## GDScript refuses to compare a text with a number: said on the node, with what to do about it.
+func _check_comparable(id: int, types: Array) -> void:
+	var texts := types.filter(func(t): return t in ["String", "StringName"])
+	var others := types.filter(func(t): return t in ["int", "float", "bool"])
+	if not texts.is_empty() and not others.is_empty():
+		_err(_gid, id, "A String can't be compared with %s. Put a To String node on the other value, or a String to %s node on the text"
+			% [{"int": "an Integer", "float": "a Float", "bool": "a Boolean"}[others[0]], {"int": "Int", "float": "Float", "bool": "Bool"}[others[0]]])
+
+
+func _helper_lines(text: Array) -> Array:
+	return text.map(func(l): return [String(l).length() - String(l).lstrip("\t").length(), String(l).lstrip("\t"), 0, 0])
+
+
+## Input Action with Once per Press: a stick or a trigger sends an event for every small move, and each one past the
+## deadzone reads as "pressed". This passes on the first of them only. Keys and buttons go straight through.
+func _action_helper(id: int) -> void:
+	_member("var __sc_tilted: Dictionary = {}", id)
+	_helpers[ACTION_HELPER] = ["func %s(event: InputEvent, action: StringName, pressed: bool) -> bool:" % ACTION_HELPER, _helper_lines([
+		"\tif not event is InputEventJoypadMotion or not event.is_action(action):",
+		"\t\treturn event.is_action_pressed(action) if pressed else event.is_action_released(action)",
+		"\tvar axis := [action, pressed, event.device, event.axis]",
+		"\tvar tilted := event.is_action_pressed(action)",
+		"\tvar was: bool = __sc_tilted.get(axis, false)",
+		"\t__sc_tilted[axis] = tilted",
+		"\treturn tilted != was and tilted == pressed"])]
+
+
+## Spawn Scene with nothing wired to Parent: the new node belongs to the running scene, not to this one, so it stays
+## where it is put and outlives what spawned it. (A SubViewport has a world of its own: there it belongs to that.) Without a Spawn Transform it appears where this node is. While the
+## scene is still starting (Event Ready) nothing can be added to it yet: then it goes under this node, held apart from
+## its movement by top_level.
+func _spawn_in_scene(n: Dictionary, v: String, cls: String, ind: int, scope: Dictionary) -> void:
+	var id := int(n.id)
+	if not T.is_a(R.self_class(bp), "Node"):
+		_err(_gid, id, "Spawn Scene needs a Parent here: this schematic is not a node, so there is no scene to add to")
+		return
+	var args := PackedStringArray([_in(n, "scene", scope)])
+	var at: bool = _inw.has("%d:xform" % id) or n.d.has("xform") or n.get("split", {}).has("xform")
+	var set_first := PackedStringArray()
+	for pi in _whole_ins(n):
+		if String(pi.id).begins_with("x_") and _is_set(n, String(pi.id)):
+			set_first.append("&\"%s\": %s" % [String(pi.id).trim_prefix("x_"), _in(n, pi.id, scope)])
+	if at or not set_first.is_empty():
+		args.append(_in(n, "xform", scope) if at else "null")
+	if not set_first.is_empty():
+		args.append("{%s}" % ", ".join(set_first))
+	var made := "%s(%s)" % [SPAWN_HELPER, ", ".join(args)]
+	if not (cls == "Node" or T.hint(cls) == ""):
+		made = "%s as %s" % [made, cls]
+	if _feeds_next_store(n, _d(n)):
+		_inline[id] = made   # `x = __sc_spawn(...)`, with no temporary
+	else:
+		_decl(v, cls, made, ind, id, scope)
+	_helpers[SPAWN_HELPER] = ["func %s(scene: PackedScene, at: Variant = null, values: Dictionary = {}) -> Node:" % SPAWN_HELPER, _helper_lines([
+		"\tvar made := scene.instantiate()",
+		"\tfor key in values:",
+		"\t\tmade.set(key, values[key])",
+		"\tvar parent: Node = get_tree().current_scene",
+		"\tif parent != null and parent.get_viewport() != get_viewport():",
+		"\t\tparent = get_viewport()",
+		"\tvar early := parent == null or not parent.is_node_ready()",
+		"\tif early:",
+		"\t\tparent = self",
+		"\t\tmade.set(&\"top_level\", true)",
+		"\tif at == null:",
+		"\t\tat = get(&\"global_transform\")",
+		"\tif (made is Node3D and at is Transform3D) or (made is Node2D and at is Transform2D):",
+		"\t\tvar base: Variant = parent.get(&\"global_transform\") if not early else null",
+		"\t\tmade.set(&\"transform\", base.affine_inverse() * at if typeof(base) == typeof(at) else at)",
+		"\tparent.add_child(made)",
+		"\treturn made"])]
 
 
 ## True when the schematic, or the script it extends, has a function of this name.

@@ -2306,14 +2306,15 @@ func _await(e: Dictionary, depth: int, want: bool) -> Dictionary:
 	if _inline_mode > 0:
 		_fail("waiting for a signal in the middle of an expression")
 		return {}
-	# await get_tree().create_timer(seconds).timeout
+	# await get_tree().create_timer(seconds).timeout, or create_timer(seconds, false), which a pause holds up
 	if not want and a.k == "attr" and String(a.name) == "timeout" and a.obj.k == "call" and a.obj.fn.k == "attr" and String(a.obj.fn.name) == "create_timer" \
-			and a.obj.args.size() == 1 and a.obj.fn.obj.k == "call" and a.obj.fn.obj.fn.k == "name" and String(a.obj.fn.obj.fn.v) == "get_tree" \
+			and (a.obj.args.size() == 1 or (a.obj.args.size() == 2 and a.obj.args[1].k == "bool" and String(a.obj.args[1].v) == "false")) \
+			and a.obj.fn.obj.k == "call" and a.obj.fn.obj.fn.k == "name" and String(a.obj.fn.obj.fn.v) == "get_tree" \
 			and a.obj.fn.obj.args.is_empty() and T.is_a(_cls, "Node") and not _funcs.has("get_tree"):
 		var secs := _value(a.obj.args[0], 1)
 		if secs.is_empty():
 			return {}
-		var w := _exec("tpl", {"id": "wait"})
+		var w := _exec("tpl", {"id": "wait" if a.obj.args.size() == 1 else "wait_game"})
 		return {"none": true} if _wire(secs, w, "duration") else {}
 	# what is waited for is worked out right there, in place
 	_inline_mode += 1
@@ -3158,6 +3159,8 @@ func _lower(e: Variant, depth: int) -> Dictionary:
 				# `get_node(path) as T` (or `$Path as T`) is what a Get Node node of class T is written as
 				obj.n.p["cls"] = String(e.t)
 				return {"n": obj.n, "pin": "node", "t": String(e.t)}
+			if obj.has("n") and String(obj.n.kind) == "spawn" and String(obj.t) == String(e.t):
+				return obj   # (Spawn Scene writes the class of its scene itself)
 			var n := _data("cast", {"cls": String(e.t), "pure": true}, depth)
 			return {"n": n, "pin": "as", "t": String(e.t)} if _wire(obj, n, "obj") else {}
 	_fail("'%s' expressions" % e.k)
@@ -3279,6 +3282,37 @@ func _attr(e: Dictionary, depth: int) -> Dictionary:
 
 ## Finishes a call-like node: feeds the arguments and returns its value. Pure nodes stay data nodes; nodes
 ## with an exec pin are placed on the execution path right here, before whatever uses their result.
+## The line Spawn Scene writes when it adds to the running scene: scene, then the transform (or null), then the
+## variables that are set first.
+func _spawned(args: Array, depth: int, want: bool) -> Dictionary:
+	var pins := ["scene"]
+	var given := args.slice(0, 1)
+	if args.size() > 1 and args[1].k != "null":
+		pins.append("xform")
+		given.append(args[1])
+	if args.size() > 2 and args[2].k == "dict":
+		for pair in args[2].pairs:
+			var key := _literal(pair[0]) if pair is Array else ""
+			pins.append("x_" + key.trim_prefix("&").trim_prefix("\"").trim_suffix("\""))
+			given.append(pair[1] if pair is Array else null)
+			if not key.trim_prefix("&").begins_with("\""):
+				_fail("a scene spawned with values of unknown names")
+				return {}
+	if args.is_empty() or args.size() > 3 or (args.size() > 2 and args[2].k != "dict"):
+		_fail("a scene spawned in a way Spawn Scene doesn't write")
+		return {}
+	var n := _data("spawn", {"xt": "Transform2D" if T.is_a(_cls, "CanvasItem") else "Transform3D", "world": true}, depth)
+	var vals := _ordered(given, depth + 1)
+	if vals.size() != given.size():
+		return {}
+	for i in vals.size():
+		if String(vals[i].get("t", "")) in ["Transform2D", "Transform3D"] and pins[i] == "xform":
+			n.p["xt"] = String(vals[i].t)
+		if not _wire(vals[i], n, pins[i]):
+			return {}
+	return _finish(n, [], depth, {}, want, false)
+
+
 func _finish(n: Dictionary, args: Array, depth: int, target: Dictionary, want: bool, is_data: bool) -> Dictionary:
 	var d := R.describe(n, bp, _g)
 	if String(d.err) != "":
@@ -3503,6 +3537,10 @@ func _call(e: Dictionary, depth: int, want: bool) -> Dictionary:
 				return {}
 			return _finish(_data("ctor", {"type": nm, "i": ci}, depth), args, depth, {}, want, true)
 		match nm:
+			Compiler.SPAWN_HELPER:
+				# (read only where a changed function is brought back into its graph: a file that is converted whole has
+				# this as a function of its own)
+				return _spawned(args, depth, want)
 			"load":
 				if args.size() == 1:
 					return _finish(_data("tpl", {"id": "load_sync"}, depth), args, depth, {}, want, true)
