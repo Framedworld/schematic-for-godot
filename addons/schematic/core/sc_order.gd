@@ -25,6 +25,29 @@ static func clash(list: Array, from: int, to: int) -> Array:
 	return []
 
 
+## [variable without a category, variable with one] when the move would put an exported variable that stands above the
+## first @export_category below one that has a category: GDScript has no line that ends a category. [] when it is fine.
+static func category_clash(list: Array, from: int, to: int) -> Array:
+	var now := ["", "", ""]
+	var category := {}   # name -> category line, of the variables the Inspector shows
+	for v in list:
+		_enter(now, v)
+		if v.get("export", false) or String(_split(v)[1]).contains("@export"):
+			category[String(v.name)] = now[0]
+	var after := list.duplicate()
+	move(after, from, to)
+	var inside := ""
+	for v in after:
+		var nm := String(v.name)
+		if not category.has(nm):
+			continue
+		if category[nm] != "":
+			inside = nm
+		elif inside != "":
+			return [nm, inside]
+	return []
+
+
 static func _onready(v: Dictionary) -> bool:
 	return String(v.get("raw", "")).contains("@onready")
 
@@ -99,7 +122,8 @@ static func _group_name(line: String) -> String:
 static func _split(v: Dictionary) -> Array:
 	var heads := []
 	var rest := PackedStringArray()
-	var line_re := RegEx.create_from_string("^@export_(category|group|subgroup)\\([^)]*\\)\\s*(#.*)?$")
+	# (a name can have brackets in it, as in @export_group("Movement (2D)"))
+	var line_re := RegEx.create_from_string("^@export_(category|group|subgroup)\\(([^)\"']|\"(\\\\.|[^\"\\\\])*\"|'(\\\\.|[^'\\\\])*')*\\)\\s*(#.*)?$")
 	for line in String(v.get("raw", "")).split("\n"):
 		if rest.is_empty() and line_re.search(line.strip_edges()) != null:
 			heads.append(line)
