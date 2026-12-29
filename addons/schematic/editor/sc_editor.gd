@@ -19,6 +19,7 @@ const Importer := preload("res://addons/schematic/core/sc_importer.gd")
 const DebugPanel := preload("res://addons/schematic/editor/sc_debug_panel.gd")
 const CodeLink := preload("res://addons/schematic/editor/sc_code_link.gd")
 const Order := preload("res://addons/schematic/core/sc_order.gd")
+const Consts := preload("res://addons/schematic/core/sc_consts.gd")
 const Sync := preload("res://addons/schematic/core/sc_sync.gd")
 const NodeVisual := preload("res://addons/schematic/editor/sc_graph_node.gd")   # (its static helpers turn comments into text and back)
 
@@ -264,8 +265,8 @@ func build_ui() -> void:
 	mem_box.add_child(_header("Members"))
 	var mem_top := HBoxContainer.new()
 	mem_box.add_child(mem_top)
-	var mem_add := _tool_menu("Add", ["Variable", "Function", "Macro", "Custom Event", "Event Dispatcher", "Enumeration"], func(i: int):
-		_on_member_button(null, 0, [SEC_VARS, SEC_FUNCS, SEC_MACROS, SEC_GRAPHS, SEC_DISP, SEC_ENUMS][i], 0), "Add a new member to this schematic", "Add")
+	var mem_add := _tool_menu("Add", ["Variable", "Function", "Macro", "Custom Event", "Event Dispatcher", "Enumeration", "Constant"], func(i: int):
+		_on_member_button(null, 0, [SEC_VARS, SEC_FUNCS, SEC_MACROS, SEC_GRAPHS, SEC_DISP, SEC_ENUMS, SEC_CONSTS][i], 0), "Add a new member to this schematic", "Add")
 	mem_top.add_child(mem_add)
 	_members_search = LineEdit.new()
 	_members_search.placeholder_text = "Search"
@@ -3289,6 +3290,7 @@ const SEC_DISP := 3
 const SEC_LOCALS := 4
 const SEC_MACROS := 5
 const SEC_ENUMS := 6
+const SEC_CONSTS := 7
 
 func _refresh_members() -> void:
 	_members.clear()
@@ -3350,6 +3352,14 @@ func _refresh_members() -> void:
 			"Instance Editable: shown in the Inspector. Click to hide." if shown else "Not Instance Editable. Click to show this variable in the Inspector.")
 		if not shown:
 			vi.set_button_color(0, 0, Color(1, 1, 1, 0.35))
+	var s_consts: TreeItem = sec.call("CONSTANTS", SEC_CONSTS, "Add a constant")
+	for c in Consts.list(bp):
+		var ci := _members.create_item(s_consts)
+		ci.set_text(0, c.name)
+		ci.set_icon(0, W.icon("MemberConstant"))
+		ci.set_tooltip_text(0, "%s = %s" % [c.name, c.value])
+		ci.set_metadata(0, {"kind": "const", "name": c.name})
+		ci.set_suffix(0, "  " + (String(c.type) if c.type != "any" else ""))
 	var s_enums: TreeItem = sec.call("ENUMERATIONS", SEC_ENUMS, "Add an enumeration")
 	for be in bp.get("enums", []):
 		var ei2 := _members.create_item(s_enums)
@@ -3398,7 +3408,7 @@ func _filter_members() -> void:
 
 
 func _on_member_button(item: TreeItem, _col: int, id: int, _mb: int) -> void:
-	var names := Model.member_names(doc.bp)
+	var names := _taken_names()
 	match id:
 		SEC_GRAPHS:
 			var g: Dictionary = {}
@@ -3428,6 +3438,10 @@ func _on_member_button(item: TreeItem, _col: int, id: int, _mb: int) -> void:
 			mutate("Add Variable", func():
 				doc.bp.variables.append({"name": nm, "type": "bool", "default": "", "export": false, "category": "", "tooltip": ""}))
 			_select({"kind": "var", "name": nm})
+		SEC_CONSTS:
+			var nm := Model.unique_name("NEW_CONSTANT", names)
+			mutate("Add Constant", func(): Consts.add(doc.bp, nm, "int", "0"))
+			_select({"kind": "const", "name": nm})
 		SEC_ENUMS:
 			var nm := Model.unique_name("NewEnum", names)
 			mutate("Add Enumeration", func():
@@ -3510,7 +3524,7 @@ func _on_member_selected() -> void:
 	if typeof(m) != TYPE_DICTIONARY:
 		return
 	match m.kind:
-		"var", "local", "dispatcher", "enum":
+		"var", "local", "dispatcher", "enum", "const":
 			_select(m, false)
 		"graph":
 			_select({"kind": "graph", "id": m.id, "name": m.get("name", "")}, false)
@@ -3668,6 +3682,10 @@ func _delete_member(m: Dictionary) -> void:
 	match m.kind:
 		"var":
 			mutate("Delete Variable", func(): doc.bp.variables = doc.bp.variables.filter(func(v): return v.name != m.name))
+		"const":
+			mutate("Delete Constant", func(): Consts.remove(doc.bp, String(m.name)))
+			if Rename.Compiler._replace_word(String(doc.preview), String(m.name), "") != String(doc.preview):
+				toast("%s is still used in this schematic. Undo brings it back." % m.name)
 		"enum":
 			mutate("Delete Enumeration", func():
 				doc.bp.enums = doc.bp.enums.filter(func(v): return v.name != m.name)
@@ -3699,7 +3717,7 @@ func _member_drag(at: Vector2) -> Variant:
 	var m: Dictionary = it.get_metadata(0)
 	var data := {}
 	match m.kind:
-		"var", "local", "dispatcher":
+		"var", "local", "dispatcher", "const":
 			data = {"type": "bp_member", "kind": m.kind, "name": m.name}
 		"graph":
 			if m.get("fn", false):
@@ -4346,6 +4364,8 @@ func _fill_details() -> void:
 				_row(String(v.name), ed, "", _default_reset(v))
 			else:
 				_note("No inline editor for %s. It starts as %s." % [v.type, T.default_literal(String(v.type))])
+		"const":
+			_const_details()
 		"enum":
 			var be := {}
 			for cand in bp.get("enums", []):
@@ -4356,7 +4376,7 @@ func _fill_details() -> void:
 			_details_title.text = "Enumeration"
 			_row("Name", _line(String(be.name), func(t: String):
 				var nn := T.ident(t.strip_edges())
-				if nn == "_" or Model.member_names(bp).has(nn):
+				if nn == "_" or _taken_names().has(nn):
 					toast("'%s' is already used in this schematic" % nn)
 				else:
 					var old := String(be.name)
@@ -4784,7 +4804,7 @@ func _timeline_details(n: Dictionary) -> void:
 	var length := maxf(float(p.get("length", 1.0)), 0.01)
 	_row("Timeline Name", _line(String(p.get("name", "")), func(t: String):
 		var nn := T.ident(t.strip_edges())
-		if nn == "_" or Model.member_names(doc.bp).has(nn):
+		if nn == "_" or _taken_names().has(nn):
 			toast("'%s' is already used in this schematic" % nn)
 		else:
 			mutate("Rename Timeline", func(): p["name"] = nn)
@@ -4889,18 +4909,51 @@ func _timeline_details(n: Dictionary) -> void:
 
 
 ## Renames a variable / function / dispatcher / custom event and every node that refers to it.
+## Every name a new member can't have: the members' and the constants'.
+func _taken_names() -> Array:
+	return Model.member_names(doc.bp) + Consts.names(doc.bp)
+
+
+func _const_details() -> void:
+	var c := Consts.find(doc.bp, String(_sel.name))
+	if c.is_empty():
+		return
+	var nm := String(c.name)
+	_details_title.text = "Constant"
+	_row("Constant Name", _line(nm, func(t: String): _rename_member("const", nm, t)))
+	_row("Constant Type", W.make_type_button(String(c.type), func(t: String):
+		_change_const(nm, T.default_literal(t), t)
+		_refresh_details()), "Choosing a type gives the constant that type's default value." + (" The code does not state this one's type." if c.written == "" else ""))
+	_section("Value")
+	var set_to := func(lit: String):
+		if lit != String(c.value) and not _change_const(nm, lit):
+			_refresh_details()
+	var ed := W.make_value_editor(String(c.type), "", String(c.value), set_to, false) if c.type != "any" else null
+	_row(nm, ed if ed else _line(String(c.value), set_to), "A value, or an expression of values and other constants. It can't change while the game runs.")
+
+
+func _change_const(nm: String, value: String, type := "") -> bool:
+	var probe := {"extra_code": doc.bp.get("extra_code", "")}
+	if not Consts.change(probe, nm, value, type):
+		toast("'%s' can't be the value of %s." % [value, nm])
+		return false
+	mutate("Set Constant", func(): Consts.change(doc.bp, nm, value, type), false)
+	_refresh_members()
+	return true
+
+
 func _rename_member(kind: String, old: String, new_text: String) -> void:
 	var nn := T.ident(new_text.strip_edges())
 	if nn == old or nn == "" or nn == "_":
 		_refresh_details()
 		return
-	if Model.member_names(doc.bp).has(nn):
+	if _taken_names().has(nn):
 		toast("'%s' is already used in this schematic" % nn)
 		_refresh_details()
 		return
 	var problem := R.name_problem(doc.bp, kind, nn)
 	if problem != "":
-		toast("%s. Try '%s'" % [problem, Model.unique_name(R.free_name(nn), Model.member_names(doc.bp))])
+		toast("%s. Try '%s'" % [problem, Model.unique_name(R.free_name(nn), _taken_names())])
 		_refresh_details()
 		return
 	mutate("Rename " + old, func(): Rename.member(doc.bp, kind, old, nn, int(doc.graph_id)))

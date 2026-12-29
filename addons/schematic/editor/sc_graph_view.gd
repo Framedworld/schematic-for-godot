@@ -950,7 +950,7 @@ func _promote(gpos: Vector2, ctx: Dictionary) -> void:
 	var base := T.ident(String(pin.name).strip_edges().replace(" ", "_")) if String(pin.name).strip_edges() != "" else "NewVar"
 	if R.name_problem(bp, "var", base) != "":
 		base = R.free_name(base)
-	var vname := Model.unique_name(base if base != "_" else "NewVar", Model.member_names(bp))
+	var vname := Model.unique_name(base if base != "_" else "NewVar", Model.member_names(bp) + R.Consts.names(bp))
 	var apply := func():
 		var vtype := String(pin.type)
 		var def := ""
@@ -1676,6 +1676,8 @@ func _drop_data(at: Vector2, data: Variant) -> void:
 						editor.toast("A macro can't use itself.")
 					else:
 						spawn("macro", {"name": data.name}, gpos)
+				"const":
+					spawn("const", R.const_params(bp, String(data.name)), gpos)
 				"dispatcher":
 					spawn("emit", {"name": data.name}, gpos)
 		"bp_component":

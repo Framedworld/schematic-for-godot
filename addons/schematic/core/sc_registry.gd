@@ -8,6 +8,7 @@ const T := preload("res://addons/schematic/core/sc_types.gd")
 const Model := preload("res://addons/schematic/core/sc_model.gd")
 const Aliases := preload("res://addons/schematic/core/sc_aliases.gd")
 const Unreal := preload("res://addons/schematic/core/sc_unreal.gd")
+const Consts := preload("res://addons/schematic/core/sc_consts.gd")
 const Kits := preload("res://addons/schematic/core/sc_kits.gd")
 const KitApi := preload("res://addons/schematic/core/sc_kit_api.gd")
 
@@ -1842,6 +1843,11 @@ const GD_WORDS := ["if", "elif", "else", "for", "while", "match", "when", "break
 	"yield", "assert", "void", "and", "or", "not", "true", "false", "null", "PI", "TAU", "INF", "NAN", "trait", "namespace"]
 
 
+## What a node that reads a constant of the schematic is made with.
+static func const_params(bp: Dictionary, name: String) -> Dictionary:
+	return {"expr": name, "label": name, "t": String(Consts.find(bp, name).get("type", "any"))}
+
+
 ## Why a member of a schematic can't have this name, or "". (Its class has one already: GDScript would refuse the
 ## script, with a message about a line nobody wrote.) `kind`: "var", "dispatcher", "function", "event"...
 static func name_problem(bp: Dictionary, kind: String, name: String) -> String:
@@ -1860,7 +1866,7 @@ static func name_problem(bp: Dictionary, kind: String, name: String) -> String:
 	while native != "" and not ClassDB.class_exists(native):
 		native = T.parent_of(native)
 	# (a function may take the place of one a parent script has, and of the engine's own events)
-	if ClassDB.class_has_method(native, name) and (kind in ["var", "dispatcher"] or not name.begins_with("_")):
+	if ClassDB.class_has_method(native, name) and (kind in ["var", "const", "dispatcher"] or not name.begins_with("_")):
 		return "%s already has a function called '%s'" % [native, name]
 	return ""
 
@@ -2154,6 +2160,9 @@ static func schematic_actions(bp: Dictionary, graph: Dictionary) -> Array:
 		if String(v.type) in ["int", "float"]:
 			a.append(_act("Increment %s (++)" % v.name, "Variables", "var_inc", {"name": v.name, "by": 1}, "", "add one plus"))
 			a.append(_act("Decrement %s (--)" % v.name, "Variables", "var_inc", {"name": v.name, "by": -1}, "", "subtract one minus"))
+	for c in Consts.list(bp):
+		a.append(_act("Get " + c.name, "Variables|Constants", "const", const_params(bp, c.name), "%s = %s" % [c.name, c.value], "constant"))
+		a[-1]["vt"] = String(c.type)
 	for l in graph.get("locals", []):
 		a.append(_act("Get " + l.name, "Variables|Local", "local_get", {"name": l.name}))
 		a[-1]["vt"] = String(l.type)

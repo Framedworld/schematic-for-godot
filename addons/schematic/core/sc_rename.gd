@@ -15,7 +15,7 @@ const SIGNAL_KINDS := ["bind_signal", "unbind_signal", "await_signal"]
 const MARK := "\u0001"   # stands in for a name while its text is changed
 
 
-## `kind`: var, dispatcher, fn, macro, event or local (of the graph `graph_id`). `now` has to be free.
+## `kind`: var, const, dispatcher, fn, macro, event or local (of the graph `graph_id`). `now` has to be free.
 static func member(bp: Dictionary, kind: String, old: String, now: String, graph_id := 0) -> void:
 	match kind:
 		"var":
@@ -60,6 +60,9 @@ static func member(bp: Dictionary, kind: String, old: String, now: String, graph
 						if in_macro and String(p.get("lib", "")) == "" and String(p.name) == String(Model.find_graph(bp, graph_id).name) and p.names.has(old):
 							p.names[now] = p.names[old]
 							p.names.erase(old)
+				"const":
+					if k == "const" and String(p.get("expr", "")) == old:
+						_swap(p, "label", old, now)   # (its expression is changed with the rest of the code)
 				"dispatcher":
 					if k == "emit":
 						_swap(p, "name", old, now)

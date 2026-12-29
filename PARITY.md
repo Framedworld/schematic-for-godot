@@ -27,6 +27,7 @@ Status: **done** (works and is tested), **partial**, **todo**, **engine** (see E
 | Macros (multi exec in/out, per-use state, local variables) | done | Locals are separate per use |
 | Event dispatchers (call, bind, unbind, assign, event refs) | done | Real Godot signals; Assign creates the bind and a matching custom event together |
 | Variables get/set, instance editable, category, tooltip | done | |
+| Constants | done | Listed under Members > CONSTANTS, a converted script's included: name, type, value, delete; drag one into the graph to read it |
 | Expose on Spawn | done | Flagged variables become pins on Spawn Scene and are set before the spawned node's Ready; the return pin is typed to the scene's class |
 | RepNotify-style variable callbacks | done | Notify On Change calls on_<name>_changed on every set |
 | Promote to variable | done | Drag off a data pin > Promote to Variable |
