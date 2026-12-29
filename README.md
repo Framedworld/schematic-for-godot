@@ -187,7 +187,8 @@ other projects and are not in the repository.
 | Right-drag / middle-drag | Move around the graph |
 | Play | The play button in the Schematic toolbar compiles, saves the scene and plays it |
 | Drag off a pin | Context-filtered action menu; new node is auto-wired |
-| My Blueprint | **Members** lists graphs, Functions (+ Override), Variables, Event Dispatchers, Local Variables |
+| My Blueprint | **Members** lists graphs, Functions (+ Override), Variables, Event Dispatchers, Local Variables. Drag a row to another place in its section, or use Move Up / Move Down (Alt+Up / Alt+Down), to change the order |
+| Graph tabs | A schematic opens with its event graph; double-click a function in Members to give it a tab. Close tabs you are done with (middle-click works too), drag them to reorder them |
 | Components | **Scene nodes** lists the nodes under the schematic's node: drag in for a reference, right-click for signal events |
 | Details | Variable / function / node / class settings |
 | Compile | Compile button, F7, or Ctrl+S (also runs before Play). Errors appear on nodes and in Compiler Results |
@@ -237,7 +238,8 @@ that line.
 - **Data**: a Schematic of type **Data Asset** (New Schematic > Data Asset, or Class Settings > Schematic Type) is a
   structure of fields, like an Unreal struct; graphs get Make and Break nodes for it. A **Data Table** (FileSystem >
   Create New > Data Table, or Project > Tools > New Data Table) is a file of named rows of one structure. Double-click it
-  to edit it as a grid, with the selected row's full editor beside it; CSV import and export are in its toolbar. In a
+  to edit it as a grid in a tab beside your schematics (File > Open and the Get Data Table Row node open it too), with
+  the selected row's full editor beside it; CSV import and export are in its toolbar. In a
   graph, drag the table file in to get a **Get Data Table Row** node, or use the Data Table nodes (Get Rows, Find Rows...).
   `demo/data` has a sample. Tables need `addons/schematic/runtime/data_table.gd` in the exported game.
 - **Convert an existing script**: right-click a `.gd` in the FileSystem dock (or a node with a script in the Scene dock)
@@ -368,7 +370,7 @@ that line.
 ```
 godot --headless --path . --import                                 # once after cloning: imports the demos' models and pictures
 godot --headless --path . --script res://tests/test_compile.gd
-godot --path . --editor -- --sc-selftest=res://tests/shot.gd        # also shot_input, shot_panels, shot_look, shot_alias, shot_macros, shot_tieins, shot_debug, shot_debugger, shot_interfaces, shot_collapse, shot_starters, shot_libs, shot_import, shot_data, shot_reuse, shot_flow_reroute, shot_edit_converted, shot_kit_missing, shot_public_kit, shot_kit_problems, shot_code_link, shot_code_link_run, shot_drift, shot_reimport, shot_node_comments
+godot --path . --editor -- --sc-selftest=res://tests/shot.gd        # also shot_input, shot_panels, shot_look, shot_alias, shot_macros, shot_tieins, shot_debug, shot_debugger, shot_interfaces, shot_collapse, shot_starters, shot_libs, shot_import, shot_data, shot_reuse, shot_flow_reroute, shot_edit_converted, shot_kit_missing, shot_public_kit, shot_kit_problems, shot_code_link, shot_code_link_run, shot_drift, shot_reimport, shot_node_comments, shot_tabs
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_edits.gd   # renames, undo after a reload, collapse, split pins, saving while typing, the Data Table grid; the results are in tests/out/selftest_edits.log
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_beats.gd   # breakpoints and stepping across beats; it plays a scene, so it needs a display (on a server: xvfb-run)
 godot --headless --path . --editor -- --sc-selftest=res://tests/shot_kit_v2.gd  # cards of kit API 2 nodes, and the editor API (docs/KITS.md)
@@ -390,6 +392,7 @@ godot --headless --path . --script res://tests/test_unreal.gd      # placed node
 godot --headless --path . --script res://tests/test_unreal_nodes.gd # every node of core/sc_unreal.gd is accepted by Godot, and run
 godot --path . --editor -- --sc-selftest=res://tests/shot_unreal.gd # the same in the editor, and errors in Unreal's words; it plays scenes, so it needs a display
 godot --path . --editor -- --sc-selftest=res://tests/shot_habits.gd # right-drag, right-click, the quick keys and what Play saves; it plays a scene, so it needs a display
+godot --headless --path . --script res://tests/test_order.gd       # moving variables: what may go where, and the @export_group lines of a converted script
 godot --headless --path . --script res://tests/test_beats.gd       # functions whose nodes start beats: jumps, hubs, named starts, long branching
 godot --headless --path . --script res://tests/test_dialogue.gd    # Say and Choice: the code, every way through, 400 random conversations, code back to nodes
 godot --headless --path . --script res://tests/test_dialogue_demo.gd # plays demo/dialogue through every answer, with keys and with the mouse

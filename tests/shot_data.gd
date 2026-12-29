@@ -124,7 +124,7 @@ func run(p: EditorPlugin) -> void:
 	var table_path := DIR + ("/DT_Items.tres" if keep else "/DT_T.tres")
 	var table: Resource = p.create_table(table_path, row_path)
 	await frames(10)
-	check("a new table opens in the table editor", table != null and te.visible and not ed.visible and te.table == table and FileAccess.file_exists(table_path), "table editor visible %s" % te.visible)
+	check("a new table opens in the table editor", table != null and te.visible and not ed._body.visible and te.table == table and FileAccess.file_exists(table_path), "table editor visible %s" % te.visible)
 	check("columns are the structure's fields", te._tree.columns == 6 and te._tree.get_column_title(1) == "Display Name" and te._tree.get_column_title(5) == "Stackable", "%d columns" % te._tree.columns)
 
 	# 3. rows
@@ -226,7 +226,7 @@ func run(p: EditorPlugin) -> void:
 	check("Close returns to the Schematic editor", ed.visible and not te.visible)
 	EditorInterface.edit_resource(load(table_path))
 	await frames(8)
-	check("opening the table file shows the table editor again", te.visible and not ed.visible and te.table.resource_path == table_path)
+	check("opening the table file shows the table editor again", te.visible and not ed._body.visible and te.table.resource_path == table_path)
 	plugin.show_table(false)
 
 	# 9. a graph reads the table

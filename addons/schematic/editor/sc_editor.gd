@@ -18,6 +18,7 @@ const Starters := preload("res://addons/schematic/core/sc_starters.gd")
 const Importer := preload("res://addons/schematic/core/sc_importer.gd")
 const DebugPanel := preload("res://addons/schematic/editor/sc_debug_panel.gd")
 const CodeLink := preload("res://addons/schematic/editor/sc_code_link.gd")
+const Order := preload("res://addons/schematic/core/sc_order.gd")
 const Sync := preload("res://addons/schematic/core/sc_sync.gd")
 const NodeVisual := preload("res://addons/schematic/editor/sc_graph_node.gd")   # (its static helpers turn comments into text and back)
 
@@ -53,6 +54,11 @@ var _code_notice: Label     # above the code view while it shows the code the ga
 var _comments_btn: Button   # Hide Comments (a session setting: the graph view keeps it from graph to graph)
 var _right_tabs: TabContainer
 var _empty: Control
+var _strip: Control                  # the toolbar row
+var tables: Array = []               # the Data Tables open in tabs beside the schematics
+var table: Resource = null           # the one on screen, or null while a schematic is
+var table_view: Control              # the Data Table editor (the plugin makes it)
+var _tab_order: Array = []           # paths of the open schematics and tables, as their tabs are ordered
 var _body: Control
 var _palette: Palette
 var _crumb: Label
@@ -87,6 +93,7 @@ func _init() -> void:
 	if Engine.is_editor_hint():
 		EditorInterface.get_resource_filesystem().filesystem_changed.connect(func():
 			R.invalidate_libraries()
+			_drop_deleted_tables()
 			check_drift_all.call_deferred())
 	name = "Schematic"
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -99,9 +106,12 @@ func build_ui() -> void:
 	add_child(tab_row)
 	_doc_tabs = TabBar.new()
 	_doc_tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_doc_tabs.size_flags_stretch_ratio = 4.0
 	_doc_tabs.tab_close_display_policy = TabBar.CLOSE_BUTTON_SHOW_ALWAYS
 	_doc_tabs.tab_changed.connect(_on_doc_tab)
-	_doc_tabs.tab_close_pressed.connect(_close_doc)
+	_doc_tabs.tab_close_pressed.connect(_close_tab)
+	_doc_tabs.drag_to_rearrange_enabled = true
+	_doc_tabs.active_tab_rearranged.connect(func(_to: int): _tab_order = _tab_paths())
 	tab_row.add_child(_doc_tabs)
 	var filler := Control.new()
 	filler.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -130,6 +140,7 @@ func build_ui() -> void:
 	strip_bg.content_margin_bottom = W.si(3)
 	strip.add_theme_stylebox_override("panel", strip_bg)
 	add_child(strip)
+	_strip = strip
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", W.si(2))
 	strip.add_child(bar)
@@ -272,7 +283,7 @@ func build_ui() -> void:
 	_members.button_clicked.connect(_on_member_button)
 	_members.item_mouse_selected.connect(_on_member_rmb)
 	_members.gui_input.connect(_on_members_input)
-	_members.set_drag_forwarding(_member_drag, Callable(), Callable())
+	_members.set_drag_forwarding(_member_drag, _member_can_drop, _member_drop)
 	mem_box.add_child(_members)
 
 	var right_split := HSplitContainer.new()
@@ -290,6 +301,12 @@ func build_ui() -> void:
 	_graph_tabs = TabBar.new()
 	_graph_tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_graph_tabs.tab_changed.connect(_on_graph_tab)
+	_graph_tabs.tab_close_pressed.connect(close_graph_tab)
+	_graph_tabs.drag_to_rearrange_enabled = true
+	_graph_tabs.active_tab_rearranged.connect(_on_graph_tab_moved)
+	_graph_tabs.tab_rmb_clicked.connect(_graph_tab_menu)
+	_graph_tabs.gui_input.connect(_on_graph_tabs_input)
+	_graph_tabs.tooltip_text = "Close a function you are done with (middle-click works too) and drag tabs to reorder them. Double-click it in Members to open it again."
 	grow.add_child(_graph_tabs)
 	var nav := PanelContainer.new()
 	var nav_bg := StyleBoxFlat.new()
@@ -551,6 +568,7 @@ func open_schematic(path: String) -> bool:
 	else:
 		_drift_check(d)
 	doc = d
+	table = null
 	_sel = {"kind": "class"}
 	_refresh_all()
 	return true
@@ -575,6 +593,10 @@ func _stale_step(d: Dictionary, loaded: int) -> bool:
 
 ## Fills a document from its file's text (opening it, or Reload From Disk), and remembers what was read.
 func _load_into(d: Dictionary, bp: Dictionary, text: String) -> void:
+	if d.has("tabs"):
+		# the graphs may have other ids now: the open tabs follow their names
+		var names: Array = d.tabs.map(func(id): return String(Model.find_graph(d.bp, int(id)).get("name", "")))
+		d["tabs"] = names.map(func(n): return int(Model.graph_named(bp, n).get("id", -1)))
 	var cut := Model.graph_block_at(text)
 	d.merge({"bp": bp, "graph_id": int(bp.graphs[0].id) if not bp.graphs.is_empty() else 0, "dirty": false,
 		"errors": [], "code": text.substr(0, cut) if cut > 0 else "", "line_map": {}, "node_lines": {}, "loaded": _next_load()}, true)
@@ -603,12 +625,110 @@ func _load_into(d: Dictionary, bp: Dictionary, text: String) -> void:
 
 
 func _on_doc_tab(i: int) -> void:
-	if _suppress_tabs or i < 0 or i >= docs.size():
+	if _suppress_tabs or i < 0 or i >= _doc_tabs.tab_count:
 		return
-	doc = docs[i]
+	_tab_order = _tab_paths()   # (a tab that was dragged is chosen before the bar says it moved)
+	var path := String(_doc_tabs.get_tab_metadata(i))
+	var t := _find_table(path)
+	if t:
+		open_table(t)
+		return
+	var d := _find_doc(path)
+	if d.is_empty():
+		return
+	table = null
+	doc = d
 	_drift_check(doc)
 	_sel = {"kind": "class"}
 	_refresh_all()
+
+
+## The close button of tab `i`, which holds a schematic or a Data Table.
+func _close_tab(i: int) -> void:
+	if i < 0 or i >= _doc_tabs.tab_count:
+		return
+	var path := String(_doc_tabs.get_tab_metadata(i))
+	var t := _find_table(path)
+	if t:
+		close_table(t)
+	else:
+		_close_doc(docs.find(_find_doc(path)))
+
+
+func _tab_paths() -> Array:
+	return range(_doc_tabs.tab_count).map(func(i): return String(_doc_tabs.get_tab_metadata(i)))
+
+
+# ---------------------------------------------------------------- Data Tables in tabs
+# A Data Table has a tab beside the schematics. Its editor (sc_table_editor.gd) takes the place of the toolbar and the
+# graph while its tab is chosen. Every change to a table is saved as it is made, so closing one has nothing to ask.
+
+func _find_table(path: String) -> Resource:
+	for t in tables:
+		if _table_path(t) == path:
+			return t
+	return null
+
+
+static func _table_path(t: Resource) -> String:
+	return t.resource_path if t.resource_path != "" else "table:%d" % t.get_instance_id()
+
+
+## Shows a Data Table in its tab, which is made if it has none.
+func open_table(t: Resource) -> void:
+	if t == null or table_view == null:
+		return
+	var old := _find_table(_table_path(t))
+	if old != null and old != t:
+		tables[tables.find(old)] = t   # (the file was loaded again)
+	elif old == null:
+		tables.append(t)
+	table = t
+	table_view.edit(t)
+	_refresh_all()
+
+
+## Opens the Data Table saved at `path`.
+func open_table_path(path: String) -> void:
+	var t := load(path) as Resource if ResourceLoader.exists(path) else null
+	if t == null or not t.has_method("get_row_names"):
+		toast("%s is not a Data Table." % (path.get_file() if path != "" else "Nothing"))
+		return
+	open_table(t)
+
+
+func close_table(t: Resource) -> void:
+	if t == null:
+		return
+	var at := _tab_order.find(_table_path(t))
+	tables.erase(t)
+	_tab_order.erase(_table_path(t))
+	if table == t:
+		# the tab that takes its place is shown, as when a schematic is closed
+		table = null
+		if not _tab_order.is_empty():
+			var next := String(_tab_order[clampi(at, 0, _tab_order.size() - 1)])
+			var other := _find_table(next)
+			if other:
+				open_table(other)
+				return
+			doc = _find_doc(next)
+			_drift_check(doc)
+			_sel = {"kind": "class"}
+	_refresh_all()
+
+
+## Back to the schematic, leaving the table's tab open.
+func hide_table() -> void:
+	if table != null:
+		table = null
+		_refresh_all()
+
+
+func _drop_deleted_tables() -> void:
+	for t in tables.duplicate():
+		if t.resource_path != "" and not t.resource_path.contains("::") and not FileAccess.file_exists(t.resource_path):
+			close_table(t)
 
 
 func _close_doc(i: int) -> void:
@@ -669,9 +789,13 @@ func _open_dialog() -> void:
 	var items := []
 	_scan("res://", items)
 	if items.is_empty():
-		toast("This project has no Schematic scripts yet.")
+		toast("This project has no Schematic scripts or Data Tables yet.")
 		return
-	W.popup_search(_doc_tabs, items, func(path): open_schematic(path), "Open Schematic")
+	W.popup_search(_doc_tabs, items, func(path: String):
+		if path.get_extension() == "gd":
+			open_schematic(path)
+		else:
+			open_table_path(path), "Open Schematic or Data Table")
 
 
 func _scan(dir_path: String, out: Array) -> void:
@@ -680,6 +804,12 @@ func _scan(dir_path: String, out: Array) -> void:
 	for path: String in files:
 		if Model.is_schematic_file(path):
 			out.append({"label": path.trim_prefix("res://"), "value": path, "icon": W.icon("GDScript")})
+	var resources := []
+	ProjectFiles.find(dir_path, ["tres"], resources)
+	for path: String in resources:
+		var f := FileAccess.open(path, FileAccess.READ)
+		if f and f.get_line().contains("script_class=\"%s\"" % Model.TABLE_CLASS):
+			out.append({"label": path.trim_prefix("res://"), "value": path, "icon": W.icon("Tree")})
 
 
 ## Converts a hand-written GDScript to a Schematic. Returns {ok, source, text, report, errors} without
@@ -853,6 +983,7 @@ func create_schematic(path: String, parent: String, attach: Node = null, starter
 	else:
 		docs[open_at] = d   # it is written over a file that is open: the new one takes that document's place
 	doc = d
+	table = null
 	compile_doc(d, true)
 	if starter in ["parley_action", "parley_fact"]:
 		var stored := Kits.parley_register(path, starter.trim_prefix("parley_"))
@@ -2307,8 +2438,12 @@ func _refresh_all() -> void:
 	if _view == null:
 		return
 	Api.get_api().tell_open(String(doc.get("path", "")))
-	_empty.visible = doc.is_empty()
-	_body.visible = not doc.is_empty()
+	_empty.visible = doc.is_empty() and table == null
+	_body.visible = not doc.is_empty() and table == null
+	_strip.visible = table == null
+	_parent_btn.visible = table == null
+	if table_view:
+		table_view.visible = table != null
 	_refresh_doc_tabs()
 	if doc.is_empty():
 		_view.show_graph({}, {})
@@ -2324,31 +2459,66 @@ func _refresh_all() -> void:
 
 
 func _refresh_doc_tabs() -> void:
+	var open := docs.map(func(d): return String(d.path)) + tables.map(func(t): return _table_path(t))
+	_tab_order = _tab_order.filter(func(p): return open.has(p))
+	for p in open:
+		if not _tab_order.has(p):
+			_tab_order.append(p)
+	var now := _table_path(table) if table else String(doc.get("path", ""))
+	var show := []
+	for p: String in _tab_order:
+		var d := _find_doc(p)
+		if d.is_empty():
+			show.append({"title": p.get_file().get_basename(), "icon": W.icon("Tree"), "tip": p, "meta": p})
+		else:
+			var outside := String(d.get("drift", "")) != ""
+			show.append({"title": p.get_file().get_basename() + ("*" if d.dirty else ""), "icon": W.icon("StatusWarning") if outside else W.class_icon(R.self_class(d.bp)),
+				"tip": p + ("\nChanged outside Schematic" if outside else ""), "meta": p})
+	_fill_tabs(_doc_tabs, show, _tab_order.find(now))
+	_doc_tabs.visible = not _tab_order.is_empty()
+
+
+## Makes a tab bar show `show` ([{title, icon, tip, meta}]) with tab `cur` chosen. Tabs that are already there are kept:
+## a tab is chosen when the mouse goes down on it, and taking it away then would end the drag that may follow.
+func _fill_tabs(bar: TabBar, show: Array, cur: int) -> void:
 	_suppress_tabs = true
-	_doc_tabs.clear_tabs()
-	for d in docs:
-		var outside := String(d.get("drift", "")) != ""
-		_doc_tabs.add_tab(d.path.get_file().get_basename() + ("*" if d.dirty else ""), W.icon("StatusWarning") if outside else W.class_icon(R.self_class(d.bp)))
-		_doc_tabs.set_tab_tooltip(_doc_tabs.tab_count - 1, d.path + ("\nChanged outside Schematic" if outside else ""))
-	var i := docs.find(doc)
-	if i >= 0:
-		_doc_tabs.current_tab = i
-	_doc_tabs.visible = not docs.is_empty()
+	if bar.tab_count != show.size():
+		bar.clear_tabs()
+		for t in show:
+			bar.add_tab("")
+	for i in show.size():
+		if bar.get_tab_title(i) != show[i].title:
+			bar.set_tab_title(i, show[i].title)
+		if bar.get_tab_icon(i) != show[i].icon:
+			bar.set_tab_icon(i, show[i].icon)
+		bar.set_tab_tooltip(i, show[i].tip)
+		bar.set_tab_metadata(i, show[i].meta)
+	if cur >= 0 and bar.current_tab != cur:
+		bar.current_tab = cur
 	_suppress_tabs = false
+
+
+## The graphs of a schematic that have a tab, by id. Event graphs start with one; a function or macro gets one when it is
+## opened. The graph on screen always has one, so everything that goes to a graph opens its tab.
+func _open_graphs(d: Dictionary) -> Array:
+	if not d.has("tabs"):
+		d["tabs"] = d.bp.graphs.filter(func(g): return g.kind == "event").map(func(g): return int(g.id))
+	d["tabs"] = d.tabs.filter(func(id): return not Model.find_graph(d.bp, int(id)).is_empty())
+	var cur := int(d.graph_id)
+	if not d.tabs.has(cur) and not Model.find_graph(d.bp, cur).is_empty():
+		d.tabs.append(cur)
+	return d.tabs
 
 
 func _refresh_graph_tabs() -> void:
-	_suppress_tabs = true
-	_graph_tabs.clear_tabs()
-	var cur := 0
-	for i in doc.bp.graphs.size():
-		var g: Dictionary = doc.bp.graphs[i]
-		_graph_tabs.add_tab(g.name, W.icon("GraphEdit") if g.kind == "event" else W.icon("MemberMethod"))
-		if int(g.id) == int(doc.graph_id):
-			cur = i
-	if _graph_tabs.tab_count > 0:
-		_graph_tabs.current_tab = cur
-	_suppress_tabs = false
+	cur_graph()   # (settles on a graph when the one shown is gone)
+	var ids := _open_graphs(doc)
+	var show := []
+	for id in ids:
+		var tg := Model.find_graph(doc.bp, int(id))
+		show.append({"title": String(tg.name), "icon": W.icon("GraphEdit") if tg.kind == "event" else W.icon("MemberMethod"), "tip": "", "meta": int(id)})
+	_fill_tabs(_graph_tabs, show, ids.find(int(doc.graph_id)))
+	_graph_tabs.tab_close_display_policy = TabBar.CLOSE_BUTTON_SHOW_ALWAYS if ids.size() > 1 else TabBar.CLOSE_BUTTON_SHOW_NEVER
 	var g := cur_graph()
 	_crumb.text = "%s   /   %s" % [doc.path.get_file().get_basename(), g.get("name", "")]
 	# graph history for the back / forward arrows
@@ -2434,12 +2604,64 @@ func _nav_step(dir: int) -> void:
 
 
 func _on_graph_tab(i: int) -> void:
-	if _suppress_tabs or doc.is_empty() or i < 0 or i >= doc.bp.graphs.size():
+	if _suppress_tabs or doc.is_empty() or i < 0 or i >= _graph_tabs.tab_count:
 		return
-	doc.graph_id = int(doc.bp.graphs[i].id)
+	doc.graph_id = int(_graph_tabs.get_tab_metadata(i))
+	_on_graph_tab_moved(i)   # (a tab that was dragged is chosen before the bar says it moved)
 	_refresh_graph()
 	_refresh_members()
 	_refresh_graph_tabs()
+
+
+func _on_graph_tab_moved(_to: int) -> void:
+	if not doc.is_empty():
+		doc["tabs"] = range(_graph_tabs.tab_count).map(func(i): return int(_graph_tabs.get_tab_metadata(i)))
+
+
+## Closes the tab of a graph; the graph itself stays in the schematic. The last tab stays open.
+func close_graph_tab(i: int) -> void:
+	if doc.is_empty() or i < 0 or i >= _graph_tabs.tab_count or _graph_tabs.tab_count < 2:
+		return
+	_close_graph_tabs([int(_graph_tabs.get_tab_metadata(i))])
+
+
+func _close_graph_tabs(ids: Array) -> void:
+	var at: int = doc.tabs.find(int(doc.graph_id))
+	doc["tabs"] = doc.tabs.filter(func(id): return not ids.has(id))
+	if ids.has(int(doc.graph_id)) and not doc.tabs.is_empty():
+		doc.graph_id = int(doc.tabs[clampi(at, 0, doc.tabs.size() - 1)])
+		_refresh_graph()
+		_refresh_members()
+	_refresh_graph_tabs()
+
+
+func _on_graph_tabs_input(ev: InputEvent) -> void:
+	if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_MIDDLE:
+		close_graph_tab(_graph_tabs.get_tab_idx_at_point(ev.position))
+		_graph_tabs.accept_event()
+
+
+func _graph_tab_menu(i: int) -> void:
+	if doc.is_empty() or i < 0 or i >= _graph_tabs.tab_count:
+		return
+	var id := int(_graph_tabs.get_tab_metadata(i))
+	var pm := PopupMenu.new()
+	pm.add_item("Close", 0)
+	pm.add_item("Close Other Tabs", 1)
+	for k in 2:
+		pm.set_item_disabled(k, _graph_tabs.tab_count < 2)
+	pm.id_pressed.connect(func(what: int):
+		if what == 0:
+			_close_graph_tabs([id])
+		else:
+			doc.graph_id = id
+			_close_graph_tabs(doc.tabs.filter(func(other): return other != id))
+			_refresh_graph()
+			_refresh_members())
+	pm.popup_hide.connect(pm.queue_free)
+	add_child(pm)
+	pm.position = Vector2i(_graph_tabs.get_screen_position() + _graph_tabs.get_local_mouse_position())
+	pm.popup()
 
 
 func _refresh_graph() -> void:
@@ -2492,8 +2714,8 @@ func _refresh_status() -> void:
 			_results.add_item("Compile complete - no issues.", W.icon("StatusSuccess"))
 	_compile_btn.tooltip_text = "%s\nCompile this schematic to GDScript and save it (F7)" % _status.text
 	_parent_btn.text = "Parent class:  %s" % R.self_class(doc.bp)
-	var i := docs.find(doc)
-	if i >= 0 and i < _doc_tabs.tab_count:
+	var i := _tab_paths().find(String(doc.path))
+	if i >= 0:
 		_doc_tabs.set_tab_title(i, doc.path.get_file().get_basename() + ("*" if doc.dirty else ""))
 
 
@@ -3324,8 +3546,19 @@ func _on_member_rmb(pos: Vector2, button: int) -> void:
 	if m.kind == "node_ref" or (m.kind == "graph" and not m.get("fn", false)):
 		return
 	var pm := PopupMenu.new()
+	var list := _member_list(m)
+	var at := list.find(String(m.name))
+	pm.add_icon_item(W.icon("MoveUp"), "Move Up", 1)
+	pm.set_item_disabled(0, at <= 0)
+	pm.add_icon_item(W.icon("MoveDown"), "Move Down", 2)
+	pm.set_item_disabled(1, at == -1 or at >= list.size() - 1)
+	pm.add_separator()
 	pm.add_icon_item(W.icon("Remove"), "Delete", 0)
-	pm.id_pressed.connect(func(_id): _delete_member(m))
+	pm.id_pressed.connect(func(id: int):
+		if id == 0:
+			_delete_member(m)
+		else:
+			move_member(m, -1 if id == 1 else 1))
 	pm.popup_hide.connect(pm.queue_free)
 	add_child(pm)
 	pm.position = Vector2i(_members.get_screen_position() + pos)
@@ -3338,6 +3571,97 @@ func _on_members_input(ev: InputEvent) -> void:
 		if it and typeof(it.get_metadata(0)) == TYPE_DICTIONARY:
 			_delete_member(it.get_metadata(0))
 			_members.accept_event()
+	elif ev is InputEventKey and ev.pressed and ev.alt_pressed and ev.keycode in [KEY_UP, KEY_DOWN]:
+		var it := _members.get_selected()
+		if it and typeof(it.get_metadata(0)) == TYPE_DICTIONARY:
+			move_member(it.get_metadata(0), -1 if ev.keycode == KEY_UP else 1)
+			_members.accept_event()
+
+
+# ---- the order of members: Move Up / Move Down, Alt+Up / Alt+Down, or dragging a row to another place in its section
+
+## The section a Members row can be moved in: [the array that holds it, the kind of graph when it is a graph].
+func _member_home(m: Dictionary) -> Array:
+	match String(m.get("kind", "")):
+		"var": return [doc.bp.variables, ""]
+		"local": return [cur_graph().get("locals", []), ""]
+		"dispatcher": return [doc.bp.dispatchers, ""]
+		"enum": return [doc.bp.get("enums", []), ""]
+		"graph":
+			if m.get("fn", false):
+				return [doc.bp.graphs, "macro" if m.get("macro", false) else "function"]
+	return []
+
+
+## The names in the section of a Members row, in order.
+func _member_list(m: Dictionary) -> Array:
+	var home := _member_home(m)
+	if home.is_empty():
+		return []
+	return home[0].filter(func(x): return home[1] == "" or x.kind == home[1]).map(func(x): return String(x.name))
+
+
+## Moves a member `by` places up (negative) or down in its section.
+func move_member(m: Dictionary, by: int) -> void:
+	var list := _member_list(m)
+	var at := list.find(String(m.get("name", "")))
+	if at == -1 or at + by < 0 or at + by >= list.size():
+		return
+	_place_member(m, String(list[at + by]), by > 0)
+
+
+## Puts a member right above or below the member called `target` of the same section.
+func _place_member(m: Dictionary, target: String, below: bool) -> void:
+	var home := _member_home(m)
+	if home.is_empty():
+		return
+	var of_kind := func(x, nm: String) -> bool: return String(x.name) == nm and (home[1] == "" or x.kind == home[1])
+	var from: int = home[0].find_custom(of_kind.bind(String(m.name)))
+	var to: int = home[0].find_custom(of_kind.bind(target))
+	if from == -1 or to == -1 or from == to:
+		return
+	to += (1 if below else 0) - (1 if from < to else 0)
+	if to == from:
+		return
+	if m.kind in ["var", "local"]:
+		var clash := Order.clash(home[0], from, to)
+		if not clash.is_empty():
+			toast("%s starts from the value of %s, so it has to stay below it." % clash)
+			return
+	mutate("Move " + String(m.name), func():
+		if m.kind == "var":
+			Order.move_variable(home[0], from, to)
+		else:
+			Order.move(home[0], from, to))
+	if m.kind != "graph":
+		_select({"kind": m.kind, "name": m.name})
+
+
+func _member_can_drop(at: Vector2, data: Variant) -> bool:
+	var ok := not _drop_place(at, data).is_empty()
+	_members.drop_mode_flags = Tree.DROP_MODE_INBETWEEN if ok else Tree.DROP_MODE_DISABLED
+	return ok
+
+
+func _member_drop(at: Vector2, data: Variant) -> void:
+	var where := _drop_place(at, data)
+	if not where.is_empty():
+		_place_member(data.member, where[0], where[1])
+
+
+## Where a dragged member would go: [name of the row, below it?], or [] when it can't go there.
+func _drop_place(at: Vector2, data: Variant) -> Array:
+	if typeof(data) != TYPE_DICTIONARY or typeof(data.get("member")) != TYPE_DICTIONARY:
+		return []
+	var it := _members.get_item_at_position(at)
+	if it == null or typeof(it.get_metadata(0)) != TYPE_DICTIONARY:
+		return []
+	var m: Dictionary = data.member
+	var over: Dictionary = it.get_metadata(0)
+	if over.kind != m.kind or not over.has("name") or bool(over.get("macro", false)) != bool(m.get("macro", false)) or _member_home(over).is_empty():
+		return []
+	_members.drop_mode_flags = Tree.DROP_MODE_INBETWEEN   # (the tree tells the halves of a row apart only in this mode)
+	return [String(over.name), _members.get_drop_section_at_position(at) > 0]
 
 
 func _delete_member(m: Dictionary) -> void:
@@ -3385,6 +3709,7 @@ func _member_drag(at: Vector2) -> Variant:
 				data = {"type": "bp_member", "kind": "event", "name": m.name}
 	if data.is_empty():
 		return null
+	data["member"] = m
 	var l := Label.new()
 	l.text = it.get_text(0)
 	_members.set_drag_preview(l)
@@ -4287,6 +4612,12 @@ func _node_details(g: Dictionary, n: Dictionary) -> void:
 					p["table"] = path
 					p["cls"] = String(ninfo.cls))
 				_refresh_details()), "Path of the Data Table (.tres). Dragging the file from the FileSystem dock into the graph sets it for you.")
+			var open_btn := Button.new()
+			open_btn.text = "Open Data Table"
+			open_btn.icon = W.icon("Tree")
+			open_btn.disabled = String(p.get("table", "")) == ""
+			open_btn.pressed.connect(func(): open_table_path(String(p.get("table", ""))))
+			_row("", open_btn, "Opens the table in a tab beside the schematics. Double-clicking the node does the same.")
 			if not tinfo.rows.is_empty():
 				var names: Array = tinfo.rows
 				var current := String(n.d.get("row", "")).trim_prefix("&").trim_prefix("\"").trim_suffix("\"")
