@@ -220,6 +220,17 @@ func run(p: EditorPlugin) -> void:
 	var print_id := int(nodes()[-1].id) if nodes()[-1].kind == "print" else -1
 	check("picked node is created and auto-wired", print_id != -1 and has_wire(branch_id, "true", print_id, "exec"))
 
+	check("a new Print String prints to the screen", nodes()[-1].p.get("screen", false) == true)
+	ed._sel = {"kind": "node", "id": print_id}
+	ed._refresh_details()
+	await frames(2)
+	var boxes: Array = ed._details.find_children("*", "CheckBox", true, false)
+	check("Details has Print to Screen, ticked", not boxes.is_empty() and boxes[0].button_pressed, str(boxes))
+	if not boxes.is_empty():
+		boxes[0].button_pressed = false
+		await frames(2)
+		check("unticked, the code is a plain print()", ed.doc.code.contains("\tprint(") and not ed.doc.code.contains("__sc_print"), ed.doc.code)
+
 	# 3. Drag a wire pin-to-pin between two existing nodes (Branch False -> a second Print String).
 	ed._view.spawn("print", {}, view.to_graph_pos(Vector2(620, 420)))
 	await frames(4)

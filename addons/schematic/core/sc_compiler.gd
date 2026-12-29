@@ -2903,7 +2903,9 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			_line(ind, "%s[%s] = %s" % [_in(n, "c", scope), _in(n, "k", scope), _in(n, "v", scope)], id)
 			return _follow(id, "then")
 		"print":
-			_line(ind, "print(%s)" % _in(n, "text", scope), id)
+			if bool(p.get("screen", false)):
+				_print_helper()
+			_line(ind, "%s(%s)" % ["__sc_print" if bool(p.get("screen", false)) else "print", _in(n, "text", scope)], id)
 			return _follow(id, "then")
 		"code":
 			var text := String(p.get("code", "pass"))
@@ -3923,6 +3925,40 @@ func _tpl_subs(n: Dictionary, t: Dictionary, scope: Dictionary) -> Dictionary:
 			lines.append([int(l[0]), String(l[1]), 0, 0])
 		_helpers[String(t.helper[0])] = [String(t.helper[1]), lines]
 	return subs
+
+
+## Print String with Print to Screen on: the text also goes on the game window, as in Unreal. It is all in the script
+## itself, so it works the same without this plugin. Every script that prints shares one list of lines, found through
+## the root window; it is added a moment later because the first print is often in _ready, when the root is busy.
+func _print_helper() -> void:
+	var lines := []
+	for l in [[1, "print(text)"],
+			[1, "var tree := Engine.get_main_loop() as SceneTree"],
+			[1, "if tree == null or not OS.is_debug_build() or Engine.is_editor_hint() or OS.get_thread_caller_id() != OS.get_main_thread_id():"],
+			[2, "return"],
+			[1, "if not tree.root.has_meta(&\"printed_text\"):"],
+			[2, "var layer := CanvasLayer.new()"],
+			[2, "layer.layer = 100"],
+			[2, "var box := VBoxContainer.new()"],
+			[2, "box.position = Vector2(24.0, 18.0)"],
+			[2, "box.mouse_filter = Control.MOUSE_FILTER_IGNORE"],
+			[2, "layer.add_child(box)"],
+			[2, "tree.root.set_meta(&\"printed_text\", box)"],
+			[2, "tree.root.add_child.call_deferred(layer)"],
+			[1, "var list: VBoxContainer = tree.root.get_meta(&\"printed_text\")"],
+			[1, "var line := Label.new()"],
+			[1, "line.text = str(text)"],
+			[1, "line.add_theme_font_size_override(&\"font_size\", 28)"],
+			[1, "line.add_theme_color_override(&\"font_color\", Color(0.35, 0.85, 1.0))"],
+			[1, "line.add_theme_color_override(&\"font_outline_color\", Color.BLACK)"],
+			[1, "line.add_theme_constant_override(&\"outline_size\", 8)"],
+			[1, "list.add_child(line)"],
+			[1, "list.move_child(line, 0)"],
+			[1, "if list.get_child_count() > 12:"],
+			[2, "list.get_child(-1).free()"],
+			[1, "tree.create_timer(6.0, true, false, true).timeout.connect(line.queue_free)"]]:
+		lines.append([int(l[0]), String(l[1]), 0, 0])
+	_helpers["__sc_print"] = ["static func __sc_print(text: Variant) -> void:", lines]
 
 
 # ---------------------------------------------------------------- what an Unreal user expects

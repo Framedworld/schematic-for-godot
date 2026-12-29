@@ -378,11 +378,65 @@ func converted_text() -> void:
 	done += 1
 
 
+## Print String with Print to Screen on: the words are on the game window, put there by the script itself.
+func on_screen() -> void:
+	var bp := blank("Node", [["times", "int", "0"]])
+	var g: Dictionary = bp.graphs[0]
+	var ready := add(g, "event", {"name": "_ready"})
+	var shown := add(g, "print", {"screen": true}, {"text": "\"on screen\""})
+	var logged := add(g, "print", {}, {"text": "\"in the log\""})
+	wire(g, ready, "then", shown, "exec")
+	wire(g, shown, "then", logged, "exec")
+	# the same from a static function, where there is no object
+	var still := Model.new_graph(bp, "still", "function")
+	still["static"] = true
+	still.nodes = still.nodes.filter(func(n): return n.kind == "fn_entry")
+	still.wires.clear()
+	var from_static := add(still, "print", {"screen": true}, {"text": "\"from a static function\""})
+	wire(still, still.nodes[0], "then", from_static, "exec")
+	var code := compiled("Print to Screen", bp.duplicate(true))
+	check("only a node with it on calls the helper", code.contains("\t__sc_print(\"on screen\")\n\tprint(\"in the log\")\n"), code)
+	check("the helper needs nothing of Schematic", code.count("static func __sc_print(text: Variant) -> void:") == 1 and not code.contains("addons/schematic"), code)
+	var first := made("Print to Screen", bp.duplicate(true))
+	var second := made("a second one", bp.duplicate(true))   # (another script: it shares the list)
+	first.call("still")
+	await process_frame
+	await process_frame
+	var words := root.find_children("*", "Label", true, false).map(func(l): return l.text)
+	check("what is printed is on the window, newest first", words == ["from a static function", "on screen", "on screen"], str(words))
+	for i in 40:
+		first.call("still")
+	check("only so many lines are kept", root.find_children("*", "Label", true, false).size() == 12)
+	await create_timer(6.3).timeout
+	check("and they go again", root.find_children("*", "Label", true, false).is_empty())
+	var off := blank("Node")
+	var plain := add(off.graphs[0], "print", {}, {"text": "\"x\""})
+	wire(off.graphs[0], add(off.graphs[0], "event", {"name": "_ready"}), "then", plain, "exec")
+	check("without it the code is a plain print()", not Compiler.new().compile(off).contains("__sc_print"))
+	# a schematic that extends one with the helper has the helper too
+	var parent := "extends Node\n\n" + code.substr(code.find("static func __sc_print"))
+	DirAccess.make_dir_recursive_absolute("user://on_screen")
+	FileAccess.open("user://on_screen/parent.gd", FileAccess.WRITE).store_string(parent)
+	var child := GDScript.new()
+	child.source_code = parent.replace("extends Node\n", "extends \"user://on_screen/parent.gd\"\n")
+	check("a child of a script with the helper loads", child.reload() == OK, child.source_code)
+	# a hand-edited file: the changed text comes back as the same kind of node
+	var file := Model.normalize_code(code)
+	var same := Sync.new().reimport(bp, file, {})
+	check("the file's own code is no edit", same.ok and same.report.functions.all(func(f): return f.action == "kept"), str(same.report))
+	var r := Sync.new().reimport(bp, file.replace("__sc_print(\"on screen\")", "__sc_print(\"changed\")\n\t__sc_print(str(times))"), {})
+	var back: Array = r.bp.graphs[0].nodes.filter(func(n): return n.kind == "print" and n.p.get("screen", false)) if r.ok else []
+	check("edited by hand it is still Print to Screen", back.size() == 2 and Compiler.new().compile(r.bp).contains("\t__sc_print(\"changed\")\n"), str(r.report))
+	for n in [first, second]:
+		n.free()
+	done += 1
+
+
 func _initialize() -> void:
 	T.refresh_globals()
 	R.ensure_api()
 	var ended := []   # (a script error ends a section early, and says nothing here)
-	for part in [names_and_loops, split_pins, macro_ends, literals, converted_text, events, older_files, timelines]:
+	for part in [names_and_loops, split_pins, macro_ends, literals, converted_text, events, older_files, on_screen, timelines]:
 		await part.call()
 		ended.append(String(part.get_method()))
 	check("every section ran to its end", done == ended.size(), "%d of %d" % [done, ended.size()])

@@ -1450,7 +1450,7 @@ static func _describe_kind(node: Dictionary, bp: Dictionary, graph: Dictionary =
 			d.title = "Print String"
 			d.ins = [_exec_in(), _pin("text", "In String", "String", {"def": "\"Hello\""})]
 			d.outs = [_exec_out()]
-			d.tip = "Prints a string to the Output log."
+			d.tip = "Prints a string to the Output panel. With Print to Screen on (in Details) it also shows on the game window for a few seconds, except in a release export."
 		"make_dict":
 			d.title = "Make Dictionary"
 			d.pure = true
@@ -1944,7 +1944,7 @@ static func static_actions() -> Array:
 	a.append(_act("Switch on String", fc + "|Switch", "switch", {"t": "String", "cases": [["A", "\"A\""], ["B", "\"B\""]]}))
 	a.append(_act("Is Valid", "Utilities", "is_valid", {}, "", "null check ? isvalid"))
 	a.append(_act("Select", "Utilities", "select", {}, "", "ternary pick"))
-	a.append(_act("Print String", "Utilities|String", "print", {}, "", "log debug"))
+	a.append(_act("Print String", "Utilities|String", "print", {"screen": true}, "", "log debug screen"))
 	a.append(_act("Math Expression", "Math", "expr", {"code": "a + b", "ins": ["a", "b"]}))
 	a.append(_act("GDScript Code", "Utilities", "code", {"code": "pass", "ins": []}, "Runs lines of GDScript as written.", "script custom code raw"))
 	a.append(_act("Make Array", "Utilities|Array", "make_array", {"n": 2}))
