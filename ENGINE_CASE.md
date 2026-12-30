@@ -7,8 +7,8 @@ could be cleaner with a small engine change. None of them stops you from making 
 
 | Missing | Why | What Schematic does instead |
 |---|---|---|
-| Structs that are values | GDScript has no structs | [Data Assets](docs/REFERENCE.md#data-assets-and-data-tables), which are Resources |
-| Pins and variables typed as an interface | GDScript has no interfaces, so nothing can check the call when compiling | [Interfaces](docs/REFERENCE.md#interfaces) that mean "has these functions" |
+| Structs that are values | GDScript has no structs | [Data Assets](https://github.com/Framedworld/schematic-for-godot/wiki/Reference#data-assets-and-data-tables), which are Resources |
+| Pins and variables typed as an interface | GDScript has no interfaces, so nothing can check the call when compiling | [Interfaces](https://github.com/Framedworld/schematic-for-godot/wiki/Reference#interfaces) that mean "has these functions" |
 
 ## Small details
 

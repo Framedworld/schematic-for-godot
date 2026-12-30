@@ -87,7 +87,7 @@ Replicated events have not been tested between two machines.
 | Create Widget, Add to Viewport, Set Input Mode | Yes. With UI Only, keys still reach the game unless it is paused |
 | Camera Shake, Set View Target with Blend | Yes. The blend is 3D only |
 | Move Component To | Tween Property |
-| Custom nodes from plugins | Yes, with a [kit](docs/KITS.md) |
+| Custom nodes from plugins | Yes, with a [kit](https://github.com/Framedworld/schematic-for-godot/wiki/Making-Your-Own-Nodes) |
 
 Every method, property and signal of a Godot class, and of your own classes, is a node too.
 
