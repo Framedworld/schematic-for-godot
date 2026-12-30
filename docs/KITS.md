@@ -7,6 +7,19 @@ not needed when the game runs.
 
 This page is for addon authors. You do not need to know how Schematic works inside.
 
+- [Where the file goes](#where-the-file-goes)
+- [The kit script](#the-kit-script)
+- [Node ids are namespaced](#node-ids-are-namespaced)
+- [The template](#the-template)
+- [A worked example: a health addon](#a-worked-example-a-health-addon)
+- [Starters and actions (optional)](#starters-and-actions-optional)
+- [Working with the editor](#working-with-the-editor)
+- [When something is wrong](#when-something-is-wrong)
+- [When your addon is missing](#when-your-addon-is-missing)
+- [Testing your kit](#testing-your-kit)
+- [Stability](#stability)
+- [Security](#security)
+
 ## Where the file goes
 
 Put a file named exactly `schematic_kit.gd` at the root of your addon folder:
@@ -67,7 +80,7 @@ A template is a dictionary. These are all the keys. Any other key is reported as
 | Key | Type | Meaning |
 |---|---|---|
 | `title` | text, **required** | The text on the node and in the action menu. |
-| `cat` | text | The action-menu category. Use `|` to nest: `"Health|Advanced"`. Default: `KIT_NAME`. |
+| `cat` | text | The action-menu category. Use `\|` to nest: `"Health\|Advanced"`. Default: `KIT_NAME`. |
 | `tip` | text | The tooltip. |
 | `search` | text | Extra words the action menu search matches. |
 | `ins` | list of input pins | See *Pins*. |

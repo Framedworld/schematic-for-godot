@@ -1,15 +1,19 @@
-# Does this need to be more than a plugin?
+# What would need changes to Godot
 
-Short answer so far: **no for the language and workflow, yes for a handful of polish items.** Nothing below
-blocks making a game. Each entry says what the plugin cannot do, what the engine patch would be, and how big it is.
+Schematic is a plugin and does not need a custom engine build. Two language features can't be added by a plugin, and three details
+could be cleaner with a small engine change. None of them stops you from making a game.
 
-| # | Gap | Why a plugin can't | Engine change | Size | Worth it? |
-|---|---|---|---|---|---|
-| 1 | Schematic files look like any `.gd` in the FileSystem dock | Done in the plugin: it sets its own icon on the dock's rows each time the dock rebuilds them. An `@icon` line in the script does not do it: `EditorFileSystem::_update_file_icon_path` replaces a script's own icon path with its type's icon, so the dock never sees it (tested on this build) | Keep the script's own icon path in `_update_file_icon_path`, or a per-file icon hook | ~5 lines | No - only so the plugin need not touch the dock's rows |
-| 2 | Show values on pins while paused | Done in the plugin: the paused game is asked for its stack and values over the debugger connection. To learn which object a function is running on, the plugin has to use the debugger's Evaluate request, and each use leaves a line in the Debugger panel's Evaluator tab (cleared at the next run) | Let an Evaluate request ask for its result not to be listed, or expose stack frames on `EditorDebuggerSession` | ~20 lines | Only to keep the Evaluator tab clean |
-| 3 | Wire styling: animated flow along a wire (the moving bubbles while debugging) | Done in the plugin: a control inside `GraphEdit`'s wire layer draws the glow and the moving dots along the same curve `get_connection_line` gives the wire. Thicker exec wires, Unreal's spline shape and the pin shapes were already done there | None needed | - | No |
-| 4 | True struct value types | GDScript has no structs | Language feature (upstream proposal exists) | Large | No - use Resource schematics |
-| 5 | Interface-typed pins and variables | Schematic Interfaces are done in the plugin as "has these functions" (see PARITY.md). GDScript has no interface type, so a pin cannot be typed as an interface and nothing checks a call at compile time | Language feature (traits are planned upstream) | Large | No |
-| 6 | Schematic opens in the Script editor from some paths | Tested: FileSystem double-click and breakpoint hits stay in the Schematic editor. Not yet tested: double-clicking an entry in Debugger > Errors | Route through `EditorNode::edit_resource` or add a plugin veto | ~20 lines | Probably not needed |
+## Language features
 
-Items 2 and 6 were tested against a live debug session; the Errors-panel path in item 6 is the one thing still unchecked.
+| Missing | Why | What Schematic does instead |
+|---|---|---|
+| Structs that are values | GDScript has no structs | [Data Assets](docs/REFERENCE.md#data-assets-and-data-tables), which are Resources |
+| Pins and variables typed as an interface | GDScript has no interfaces, so nothing can check the call when compiling | [Interfaces](docs/REFERENCE.md#interfaces) that mean "has these functions" |
+
+## Small details
+
+| Today | The cause in Godot | A change that would help |
+|---|---|---|
+| The plugin sets its file icon on the rows of the FileSystem dock | `EditorFileSystem::_update_file_icon_path` replaces a script's own `@icon` | Keep the script's icon, or add an icon hook for each file (about 5 lines) |
+| Each debugger stop leaves a line in the Evaluator tab | An Evaluate request is the only way to learn which object a function is running on | Let a request stay out of the list, or give plugins the stack frames (about 20 lines) |
+| Double-clicking an entry in Debugger > Errors may open the Script editor (not tested) | Some paths don't ask the plugin first | Send them through `EditorNode::edit_resource` (about 20 lines) |
