@@ -1566,6 +1566,20 @@ static func op_result(l: String, op: String, r: String) -> String:
 	return l
 
 
+## Can an operator node be wired to a pin of type `type`: take a value of it (`out`, a wire dragged off an output),
+## or give one? The pins of these nodes take any type, so the action menu asks this instead.
+static func operator_takes(op: String, type: String, out: bool) -> bool:
+	if type == "any" or (out and op in ["==", "!="]):
+		return true
+	if op == "%" and type == "float":
+		return true   # (written as fmod)
+	type = type.get_slice("[", 0)   # Array[int] adds like Array
+	for o in api.types.get(type, {}).get("op", []):
+		if o[0] == op and (out or api_type(o[2]) == type):
+			return true
+	return false
+
+
 ## Type of whatever is wired into an input pin, or "" when nothing is.
 static func wired_type(node: Dictionary, pin_id: String, bp: Dictionary, graph: Dictionary, depth := 0) -> String:
 	if graph.is_empty() or depth > 16 or not node.has("id"):

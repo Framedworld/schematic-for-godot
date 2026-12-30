@@ -3214,6 +3214,9 @@ func open_palette(screen_pos: Vector2, ctx: Dictionary, on_pick: Callable) -> vo
 			acts.append(R._act("Add Return Node", "Flow Control", "fn_return", {}))
 		if not ctx.is_empty() and context_sensitive:
 			acts = acts.filter(func(a): return _fits(a, bp, g, ctx))
+			if not String(ctx.type).begins_with("Array"):
+				# "add" means the operator here, before putting the value in an array (whose Unreal name is Add as well)
+				acts = acts.map(func(a): return a.merged({"ue": a.get("ue", []) + [String(a.l).get_slice(" (", 0)]}, true) if a.k == "math" else a)
 		if not ctx.is_empty() and String(ctx.type) != "exec":
 			acts.push_front(R._act("Promote to Variable", "Variables", "__promote", {}, "Creates a new variable of this pin's type and wires it up.", "new variable"))
 		return acts
@@ -3274,6 +3277,8 @@ func _fits(act: Dictionary, bp: Dictionary, g: Dictionary, ctx: Dictionary) -> b
 		if not ctx.out and T.matches(t, ct):
 			return true
 		if t == "any" and act.k in ["print", "select", "reroute", "index", "set_index", "make_array", "op", "expr", "var_set", "local_set"]:
+			return true
+		if t == "any" and act.k == "math" and R.operator_takes(String(act.p.op), ct, bool(ctx.out)):
 			return true
 		if ctx.out and t == "String" and act.k == "print":
 			return true

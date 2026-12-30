@@ -1,9 +1,11 @@
 extends RefCounted
 ## Editor self-test: edits that have to reach everything they touch, or leave everything as it was. Renames, undo
 ## after a file was loaded again, saving with a field still being typed in, collapsing nodes that use local
-## variables, split pins, values the fields can't show, and the Data Table grid under real mouse clicks.
+## variables, split pins, values the fields can't show, the Data Table grid under real mouse clicks, and the operators
+## offered for a wire.
 ## Run: godot --headless --path . --editor -- --sc-selftest=res://tests/shot_edits.gd
 const Model := preload("res://addons/schematic/core/sc_model.gd")
+const R := preload("res://addons/schematic/core/sc_registry.gd")
 const Compiler := preload("res://addons/schematic/core/sc_compiler.gd")
 const TableScript := preload("res://addons/schematic/runtime/data_table.gd")
 const TableEditor := preload("res://addons/schematic/editor/sc_table_editor.gd")
@@ -84,7 +86,7 @@ func run(p: EditorPlugin) -> void:
 	await frames(20)
 	EditorInterface.set_main_screen_editor("Schematic")
 	await frames(5)
-	var parts := [renames, enums, collapsing, splitting, expanding, typing, reloading, new_over_open, last_graph, fields, curves, table_grid, table_structure]
+	var parts := [renames, enums, collapsing, splitting, expanding, typing, reloading, new_over_open, last_graph, fields, curves, table_grid, table_structure, operators]
 	for part in parts:
 		await part.call()
 	check("every section ran to its end", done == parts.size(), "%d of %d" % [done, parts.size()])
@@ -510,3 +512,64 @@ func _loose_row() -> Resource:
 	row.set_script(row_script("@export var hp := 1\n"))
 	row.set("hp", 6)
 	return row
+
+
+## What the action menu lists for a wire dragged off `pin` of `node` (off an output, or an input), best first.
+func offered(node: Dictionary, pin_id: String, out: bool, query: String) -> Array:
+	var d := R.describe(node, ed.doc.bp, ed.cur_graph())
+	var pin: Dictionary = (d.outs if out else d.ins).filter(func(x): return x.id == pin_id)[0]
+	ed._view._open_palette(Vector2(400, 200), {"type": pin.type, "out": out, "node": int(node.id), "pin": pin})
+	await frames(3)
+	ed._palette._search.text = query
+	ed._palette._fill()
+	var labels := []
+	var it: TreeItem = ed._palette.first_leaf()
+	while it:
+		if it.get_metadata(0) != null:
+			labels.append(it.get_text(0))
+		it = it.get_next_visible()
+	return labels
+
+
+## An operator node takes whatever is wired to it, so a wire of a type it works on has to offer it.
+func operators() -> void:
+	var bp := Model.new_schematic("Node", "")
+	bp.variables.append({"name": "speed", "type": "float", "default": "4.0"})
+	bp.variables.append({"name": "tint", "type": "Color", "default": "Color(1, 1, 1, 1)"})
+	bp.variables.append({"name": "bag", "type": "Dictionary", "default": "{}"})
+	bp.variables.append({"name": "marks", "type": "Array[int]", "default": "[]"})
+	var g: Dictionary = bp.graphs[0]
+	var speed := Model.add_node(g, "var_get", Vector2(100, 200), {"name": "speed"})
+	var tint := Model.add_node(g, "var_get", Vector2(100, 300), {"name": "tint"})
+	var bag := Model.add_node(g, "var_get", Vector2(100, 400), {"name": "bag"})
+	var marks := Model.add_node(g, "var_get", Vector2(100, 450), {"name": "marks"})
+	var put := Model.add_node(g, "var_set", Vector2(500, 80), {"name": "speed"})
+	wire(g, g.nodes[0], "then", put, "exec")
+	fresh("operators", bp)
+	var pin := String(R.describe(speed, bp, g).outs[0].id)
+	var want := {"multiply": "Multiply (*)", "add": "Add (+)", "divide": "Divide (/)"}
+	for q in want:
+		var got: Array = await offered(speed, pin, true, q)
+		check("a float offers %s first" % want[q], not got.is_empty() and got[0] == want[q], got.slice(0, 5))
+	check("a Color offers Multiply", (await offered(tint, String(R.describe(tint, bp, g).outs[0].id), true, "multiply")).has("Multiply (*)"))
+	var for_marks: Array = await offered(marks, String(R.describe(marks, bp, g).outs[0].id), true, "add")
+	check("a typed array offers Add too, after adding an element", for_marks.has("Add (+)") and for_marks[0] == "Append", for_marks.slice(0, 5))
+	var for_bag: Array = await offered(bag, String(R.describe(bag, bp, g).outs[0].id), true, "multiply")
+	check("a Dictionary, which can't be multiplied, doesn't", not for_bag.has("Multiply (*)"), for_bag.slice(0, 5))
+	var into: Array = await offered(put, "value", false, "multiply")
+	check("a float input offers Multiply too", into.has("Multiply (*)"), into.slice(0, 5))
+	var none: Array = await offered(put, "value", false, "less")
+	check("but not a comparison", not none.has("Less (<)"), none.slice(0, 5))
+	await offered(speed, pin, true, "multiply")
+	ed._palette.first_leaf().select(0)
+	ed._palette._activate()
+	await frames(3)
+	var now: Dictionary = ed.cur_graph()
+	var times: Array = now.nodes.filter(func(n): return n.kind == "math")
+	check("the picked one is wired", times.size() == 1 and times[0].p.op == "*" and now.wires.any(func(w): return int(w[0]) == int(speed.id) and int(w[2]) == int(times[0].id) and w[3] == "a0"), [times, now.wires])
+	if times.size() == 1:
+		times[0].d["a1"] = "2.0"
+		now.wires.append([times[0].id, "ret", put.id, "value"])
+		check("and compiles", errors().is_empty() and code().contains("speed * 2.0"), [errors(), code()])
+	ed._palette.hide()
+	done += 1

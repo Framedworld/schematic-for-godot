@@ -22,6 +22,16 @@ func v7_check(label: String, ok: bool, detail := "") -> void:
 		fails += 1
 
 
+## A node that waits can't be in a function. The message names the places that take it.
+func latent_tests() -> void:
+	var bp := Model.new_schematic("Node", "")
+	var g := Model.new_graph(bp, "Rest", "function")
+	var dl := Model.add_node(g, "delay", Vector2(300, 80), {})
+	g.wires.append([g.nodes[0].id, "then", dl.id, "exec"])
+	var said: Array = v7_compile(bp)[1].map(func(e): return String(e.m))
+	v7_check("a Delay in a function says where it can go", said.size() == 1 and said[0].contains("Use the Event Graph, a custom event or a macro."), str(said))
+
+
 ## The schematic the importer makes from V7_SOURCE.
 func v7_bp() -> Dictionary:
 	return Importer.new().convert(V7_SOURCE, {}).bp
@@ -1172,5 +1182,6 @@ func _init() -> void:
 	written_tests()
 	fallthrough_tests()
 	comment_tests()
+	latent_tests()
 	print("FAILS: ", fails)
 	quit(1 if fails else 0)
