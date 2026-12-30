@@ -2867,9 +2867,18 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 			var mt := _in(n, "target", scope)
 			var mf := _in(n, "fn", scope)
 			var margs := PackedStringArray([mf])
+			var given := false
 			for i in int(p.get("n", 0)):
+				given = given or _inw.has("%d:v%d" % [id, i]) or n.d.has("v%d" % i)
 				margs.append(_in(n, "v%d" % i, scope))
 			_line(ind, "if %s.has_method(%s):" % [mt, mf], id)
+			if margs.size() > 1 and not given:
+				# nothing in the argument pins (a new node has one): a function that takes nothing must not get a null
+				_line(ind + 1, "if %s.get_method_argument_count(%s) == 0:" % [mt, mf], id)
+				_line(ind + 2, "%s.call(%s)" % [mt, mf], id)
+				_line(ind + 1, "else:", id)
+				_line(ind + 2, "%s.call(%s)" % [mt, ", ".join(margs)], id)
+				return _follow(id, "then")
 			_line(ind + 1, "%s.call(%s)" % [mt, ", ".join(margs)], id)
 			return _follow(id, "then")
 		"set_prop":
