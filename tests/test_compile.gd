@@ -32,6 +32,37 @@ func latent_tests() -> void:
 	v7_check("a Delay in a function says where it can go", said.size() == 1 and said[0].contains("Use the Event Graph, a custom event or a macro."), str(said))
 
 
+## Call If Present as the action menu places it, with one argument pin and nothing in it: it reaches functions that
+## take nothing as well as those that take one value.
+func message_tests() -> void:
+	var bp := Model.new_schematic("Node", "")
+	var g: Dictionary = bp.graphs[0]
+	var ev := Model.add_node(g, "custom_event", Vector2(), {"name": "use", "params": [["it", "Object"]]})
+	var call := Model.add_node(g, "message", Vector2(300, 0), {"n": 1})
+	g.wires.append([ev.id, "then", call.id, "exec"])
+	g.wires.append([ev.id, "p_it", call.id, "target"])
+	var user := build(bp, "Call If Present, nothing in the argument")
+	var none := GDScript.new()
+	none.source_code = "extends RefCounted\nvar log := []\nfunc interact(): log.append(\"none\")\n"
+	none.reload()
+	var one := GDScript.new()
+	one.source_code = "extends RefCounted\nvar log := []\nfunc interact(by): log.append(by)\n"
+	one.reload()
+	var a = none.new()
+	var b = one.new()
+	user.use(a)
+	user.use(b)
+	user.use(RefCounted.new())
+	v7_check("an empty argument is not given to a function that takes none", a.log == ["none"], str(a.log))
+	v7_check("and is null for one that takes a value", b.log == [null], str(b.log))
+	call.d["v0"] = "5"
+	user.free()
+	user = build(bp, "Call If Present with a value")
+	user.use(b)
+	v7_check("a value is given as it is", b.log == [null, 5], str(b.log))
+	user.free()
+
+
 ## The schematic the importer makes from V7_SOURCE.
 func v7_bp() -> Dictionary:
 	return Importer.new().convert(V7_SOURCE, {}).bp
@@ -1183,5 +1214,6 @@ func _init() -> void:
 	fallthrough_tests()
 	comment_tests()
 	latent_tests()
+	message_tests()
 	print("FAILS: ", fails)
 	quit(1 if fails else 0)
