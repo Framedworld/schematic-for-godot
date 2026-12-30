@@ -30,11 +30,7 @@ Then follow the [quick start](https://github.com/Framedworld/schematic-for-godot
 ## Learn more
 
 - [Wiki](https://github.com/Framedworld/schematic-for-godot/wiki): guides and node reference
-- [One-minute video tour](docs/video/schematic_tour.mp4)
 - [Coming from Unreal](https://github.com/Framedworld/schematic-for-godot/wiki/Coming-from-Unreal), and [where each Blueprint feature stands](PARITY.md)
-- [Reference](docs/REFERENCE.md): exact behaviour, converter options and debugger limits
-- [Make nodes for your own addon](docs/KITS.md)
-- [Work on Schematic itself](docs/DEVELOPMENT.md): code layout and tests
 
 ## Licence
 
