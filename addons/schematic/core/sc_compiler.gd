@@ -2795,7 +2795,7 @@ func _step(n: Dictionary, pin: String, ind: int, scope: Dictionary) -> Array:
 		_err(_gid, id, d.err)
 		return STOP
 	if d.latent and _in_function and not bool(_g.get("latent", false)) and not R.is_talk(n) and not String(n.kind) in R.CALL_KINDS:
-		_err(_gid, id, "Latent nodes (%s) can't be used inside functions. Use the Event Graph or a custom event, or mark the function as one that waits." % d.title)
+		_err(_gid, id, "Latent nodes (%s) can't be used inside functions. Use the Event Graph, a custom event or a macro." % d.title)
 		return STOP
 	for pre_line in p.get("pre", []):
 		_line(ind, String(pre_line), id, true)   # @warning_ignore(...) written above the statement in an imported script
